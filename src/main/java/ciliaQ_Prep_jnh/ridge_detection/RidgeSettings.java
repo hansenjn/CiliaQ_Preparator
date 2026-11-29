@@ -298,9 +298,18 @@ public class RidgeSettings implements Cloneable {
 	public String rejectionReason(double madOfChannel) {
 		String s = settingsRejectionReason();
 		if (s != null) return s;
-		if (!(upperThreshold > 0.0))
-			return "ridge detection: derived upper threshold is 0 or not a number - increase 'contrast sensitivity' "
-					+ "or check that the channel carries signal";
+		if (Double.isNaN(upperThreshold))	// the signal range is not a number (e.g. voxels that are not a number)
+			return "ridge detection: no threshold can be derived, since the channel's signal range is not a number "
+					+ "(e.g. voxels that are not a number after the preprocessing). Check the channel and its "
+					+ "preprocessing, or set the thresholds by hand ('Show advanced settings'; in a macro "
+					+ "c<n>-ridge-sigma=, c<n>-ridge-upper= and c<n>-ridge-lower= together, c<n>-exp-ridge-... for ridge seeds)";
+		if (!(upperThreshold > 0.0))	// the signal range (99.9th percentile - median; dark lines: median - 0.1st percentile) is 0; the sensitivity only scales it
+			return "ridge detection: no threshold can be derived, since at most 0.1 % of the channel's voxels lie "
+					+ (darkLine ? "below" : "above") + " its median. Usual causes: the channel carries no signal, or Subtract Background was used without a "
+					+ "pre-blur, which leaves almost all voxels at 0. If the channel carries signal, add a pre-blur "
+					+ "(e.g. 2), or set the thresholds by hand ('Show advanced settings'; in a macro c<n>-ridge-sigma=, "
+					+ "c<n>-ridge-upper= and c<n>-ridge-lower= together, c<n>-exp-ridge-... for ridge seeds). A higher "
+					+ "contrast sensitivity does not help, since it scales a signal range of 0";
 		if (!advancedOverride && madOfChannel > 0.0 && contrastHigh < 2.0 * madOfChannel)
 			return "ridge detection: the line contrast this would look for (" + IJ.d2s(contrastHigh, 2)
 					+ ") is below twice the channel noise level (" + IJ.d2s(2.0 * madOfChannel, 2)
