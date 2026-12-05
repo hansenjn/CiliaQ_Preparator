@@ -283,10 +283,14 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 			+ "  - Macros: write c1-duplicate or c1-no-duplicate (a macro with neither keeps no copy)\n"
 			+ "  - Flags accept =true / =false; choices are read regardless of case\n"
 			+ "  - Settings files and recorded macros keep every value exactly\n"
+			+ "  - Settings files of earlier versions load with a note: do not merge results with earlier versions\n"
 			+ "\n"
 			+ "Fixed:\n"
 			+ "  - Canny 3D thresholds of type 'Custom Value' are applied and recorded.\n"
 			+ "  - The maximum projection of a 32-bit channel keeps negative values (they were set to 0 before).\n"
+			+ "  - Thresholds per slice, of the maximum projection (default) and of 2D images are as in ImageJ's\n"
+			+ "    Threshold dialog; earlier versions gave one histogram bin lower in ImageJ 1.54g and later.\n"
+			+ "  - Images of one run no longer overwrite each other's outputs (series of open files: _s1, _s2, ...).\n"
 			+ "\n"
 			+ "Help:\n"
 			+ "  - The Help buttons of the method dialogs open their pages in the CiliaQ wiki.";
@@ -301,7 +305,7 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 		if(!whatsNewDue(Prefs.get(WHATS_NEW_PREF, null)))	return;
 		GenericDialog gd = new GenericDialog(PLUGIN_NAME + " v" + PLUGIN_VERSION + " - What's new");
 		gd.setInsets(0,0,0);	gd.addMessage("What's new in " + PLUGIN_NAME + " v" + PLUGIN_VERSION, HEADING_FONT);
-		gd.setInsets(5,0,0);	gd.addTextAreas(WHATS_NEW_TEXT, null, 25, 105);
+		gd.setInsets(5,0,0);	gd.addTextAreas(WHATS_NEW_TEXT, null, WHATS_NEW_TEXT.split("\n").length, 105);	// one row per line: the text area has no scroll bar
 		gd.getTextArea1().setEditable(false);
 		gd.setInsets(5,0,0);	gd.addMessage("All changes, and how to install another version: Click 'Release notes' button below.", INSTRUCTIONS_FONT);
 		gd.setInsets(5,0,0);	gd.addCheckbox("Do not show this again until the next update", false);
@@ -3322,10 +3326,16 @@ private boolean validateSettings(){
 		}else if(chosenAlgorithms [c].equals(EXPANSION_SEEDS) && expansionSettings [c] != null){
 			String src = expansionSettings [c].seedSource;
 			reject = expansionSettings [c].rejectionReason();
-			if(reject == null && src.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_SPOT))
-				reject = expansionSettings [c].toSpotSettings().rejectionReason();
-			else if(reject == null && src.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_RIDGE))
-				reject = expansionSettings [c].toRidgeSettings().settingsRejectionReason();
+			String seedReject = null;
+			if(src.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_SPOT))
+				seedReject = expansionSettings [c].toSpotSettings().rejectionReason();
+			else if(src.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_RIDGE))
+				seedReject = expansionSettings [c].toRidgeSettings().settingsRejectionReason();
+			if(reject == null && seedReject != null){
+				// named as the seeds, since the user chose expansion, not ridge or spot detection
+				reject = "expansion from seeds, " + (src.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_SPOT) ? "spot" : "ridge")
+						+ " seeds: " + seedReject.replaceFirst("^(spot|ridge) detection: ", "");
+			}
 		}else if(chosenAlgorithms [c].equals("CANNY 3D") && cannySettings [c] != null){
 			reject = cannySettings [c].rejectionReason();
 		}else if(ciliaQ_Prep_jnh.local_threshold.PhansalkarSettings.NAME.equals(chosenAlgorithms [c]) && phansalkarSettings [c] != null){
@@ -5161,6 +5171,12 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 		selectedImp.close();
 	}
 	tp1.append("	Objects in the label image (max over frames)	" + maxLabels);
+	if(maxLabels == 0){
+		// as for spot detection: an empty label channel is said, not only counted in the report
+		progress.notifyMessage("Channel " + channelWriteImp + ": expansion from seeds found NO objects: no seed lies inside"
+				+ " the object extent (the seed detection found none, or the threshold for the object extent leaves them out)."
+				+ " The report lists the seeds and the threshold per time step.", ProgressReporter.NOTIFICATION);
+	}
 	tp1.append("	Labels will be written after all channels are segmented (bit depth decided then)");
 
 	pendingExpansionLabels [channelIndex] = labelsPerFrame;
@@ -5439,6 +5455,12 @@ private ImagePlus segmentUsingRidgeDetection(ImagePlus channelImp, ProgressRepor
 		}
 	}
 	tp1.append("	Detected filaments (max over frames)	" + maxObjects);
+	if(maxObjects == 0){
+		// as for spot detection: an empty label channel is said, not only counted in the report
+		progress.notifyMessage("Channel " + channelWriteImp + ": ridge detection found NO filaments. Check the contrast"
+				+ " sensitivity (higher = stricter, so a lower one finds more), the minimum and maximum filament length, and"
+				+ " that the channel carries filaments.", ProgressReporter.NOTIFICATION);
+	}
 	if(failedPlanes > 0){
 		tp1.append("	Planes where ridge detection FAILED (counted as empty)	" + failedPlanes);
 	}

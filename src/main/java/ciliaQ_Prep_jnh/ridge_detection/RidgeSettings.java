@@ -273,6 +273,10 @@ public class RidgeSettings implements Cloneable {
 					+ " and a continuity between 0 and 1 (got " + IJ.d2s(turnAngle, 1) + ", " + IJ.d2s(turnTangent, 2) + ", " + IJ.d2s(turnContinuity, 2) + ")";
 		if (Double.isNaN(maxLength))
 			return "ridge detection: the maximum filament length is not a number (0 = unlimited)";
+		if (maxLength > 0.0 && maxLength < minLength)	// lengthFits would keep no object
+			return "ridge detection: the maximum filament length (" + Numbers.exact(maxLength, 1) + " px) is below the minimum ("
+					+ Numbers.exact(minLength, 1) + " px), so every filament would be removed - set the maximum above the"
+					+ " minimum, or 0 for no maximum";
 		if (!(zProfileSmoothing >= 0.0))
 			return "ridge detection: the z-profile smoothing must be 0 (automatic) or above (got " + IJ.d2s(zProfileSmoothing, 2) + ")";
 		
