@@ -213,6 +213,9 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 
 	/**	Macro values that were not recognised, collected while reading and reported once the run starts, added in V0.2.1 */
 	java.util.ArrayList<String> macroWarnings;
+	
+	/** set by warnOlderVersion when the settings come from an earlier version, added in V0.2.1 */
+	String olderVersionNote = null;	
 
 	/**	New V0.2.1: what validateSettings found, one short line per problem. ALL problems are collected and then shown
 	 *	together (showCheckResults), so one attempt shows every setting that needs changing. */
@@ -906,6 +909,11 @@ public void run(String arg) {
 					progress.notifyMessage("Task " + (task+1) + "/" + tasks + ": macro settings: "
 							+ macroWarnings.get(w), ProgressReporter.NOTIFICATION);
 				}
+			}
+			
+			// V0.2.1: settings of an earlier version (warnOlderVersion), noted in every image's report
+			if(olderVersionNote != null){
+				progress.notifyMessage("Task " + (task+1) + "/" + tasks + ": " + olderVersionNote, ProgressReporter.NOTIFICATION);
 			}
 			
 			tp1.append("");
@@ -1747,8 +1755,56 @@ private boolean askMissingTimeStepSetting(String version){
 }
 
 /**
- * New in V0.2.1: true if a version text such as "V0.2.0" is before major.minor.patch. A text without a readable number
+ * Settings from a file of a version before V0.2.1. This version computes some results differently, e.g. the thresholds
+ * per slice, of a projection and of 2D images: this version determines them as ImageJ's Threshold dialog does; earlier
+ * versions determined them one histogram bin lower when run with ImageJ 1.54g (October 2023) or later (for 16- and
+ * 32-bit images a bin can span many intensities). So the results can differ from those the file's version gave; only
+ * that version, with the ImageJ version the results were made with, reproduces them exactly (files of V0.2.0 or later
+ * record it). The note goes to the Log; in GUI mode, a dialog also says so and asks whether to go on. Either way every
+ * image's report repeats it (olderVersionNote, in its "Notes and errors").
+ * 
+ * New in V0.2.1
+ *
+ * @param version	the file's "Plug-in version", e.g. "V0.2.0"
+ * @return false if the dialog was cancelled
+ */
+private boolean warnOlderVersion(String version){
+	olderVersionNote = null;	// the note belongs to the file just read
+	if(!versionBefore(version, 0, 2, 1)) {
+		return true;
+	}
+	olderVersionNote = "the settings come from a file of " + PLUGIN_NAME + " " + version + ". V" + PLUGIN_VERSION
+			+ " computes some results differently, e.g. the thresholds per slice, of a projection and of 2D images: V"
+			+ PLUGIN_VERSION + " determines them as ImageJ's Threshold dialog does; earlier versions determined them one histogram"
+			+ " bin lower when run with ImageJ 1.54g (October 2023) or later (for 16- and 32-bit images a bin can span many"
+			+ " intensities). So the results can differ from those of " + version + ". To reproduce those exactly, use "
+			+ version + " with the ImageJ version they were made with (files of V0.2.0 or later record it). Do not merge"
+			+ " these results with results of earlier versions.";
+	IJ.log(PLUGIN_NAME + ": NOTE - " + olderVersionNote);
+	if(IJ.macroRunning() || GraphicsEnvironment.isHeadless()){
+		return true;
+	}
+	
+	GenericDialog gd = new GenericDialog(PLUGIN_NAME + " - settings of an earlier version");
+	gd.setInsets(0,0,0);	gd.addMessage("ATTENTION", SUB_HEADING_FONT);
+	gd.setInsets(0,0,0);	gd.addMessage("You loaded settings from a file created with " + PLUGIN_NAME + " " + version + "."
+			+ "\nV" + PLUGIN_VERSION + " computes some results differently, e.g. the thresholds per slice, of a projection"
+			+ "\nand of 2D images: V" + PLUGIN_VERSION + " determines them as ImageJ's Threshold dialog does; earlier"
+			+ "\nversions determined them one histogram bin lower when run with ImageJ 1.54g (October 2023) or later"
+			+ "\n(for 16- and 32-bit images a bin can span many intensities)."
+			+ "\nThe results can therefore differ from those of " + version + "; only " + version + ", with the ImageJ version"
+			+ "\nthe results were made with, reproduces them exactly (files of V0.2.0 or later record it)."
+			+ "\n\nYou can go on, but do not merge these results with results of earlier versions.", INSTRUCTIONS_FONT);
+	gd.setOKLabel("Go on");
+	gd.showDialog();
+	return !gd.wasCanceled();
+}
+
+/**
+ * True if a version text such as "V0.2.0" is before major.minor.patch. A text without a readable number
  * counts as before: such a file cannot be shown to hold the newer settings.
+ * 
+ * New in V0.2.1.
  */
 private static boolean versionBefore(String version, int major, int minor, int patch){
 	int [] than = {major, minor, patch};
@@ -2442,6 +2498,11 @@ private boolean importSettings() {
 				
 				// New in V0.2.1: files before V0.2.1 do not record "every time step separately" for hysteresis
 				if(!askMissingTimeStepSetting(fileVersion)){
+					return false;
+				}
+				
+				// New in V0.2.1: results of earlier versions are not reproduced exactly by this version
+				if(!warnOlderVersion(fileVersion)){
 					return false;
 				}
 			}			
@@ -5864,10 +5925,21 @@ private double getSingleSliceImageThreshold (ImagePlus imp, int s, String chosen
 		 *	usual histogram is used instead. */
 		imp.getProcessor().setAutoThreshold(chosenAlg + " dark 16-bit");
 	}else{
-		imp.getProcessor().setAutoThreshold(Method.valueOf(Method.class, chosenAlg), true);
+		/*	New in V0.2.1: the string call, as ImageJ's Threshold dialog (Image > Adjust > Threshold) makes it, so a slice,
+		 *	a projection and a 2D image get the threshold the dialog shows, as the stack histogram already did. V0.0.2 to
+		 *	V0.2.0 used setAutoThreshold(Method, true): up to ImageJ 1.54f it gave the same threshold as the string call;
+		 *	from 1.54g on its range starts one histogram bin lower than the dialog's (8 bit: one grey level; 16 and 32 bit:
+		 *	one of 256 bins), because ImageJ 1.54g made that bin depend on a flag that only a string call sets (ImageJ
+		 *	source checked at tags 1.52a to 1.54p). The string call also resets ImageJ's flag for the 16-bit histogram,
+		 *	which the processor of a stack keeps from slice to slice, so a slice after one thresholded on the full 16-bit
+		 *	histogram (above) gets the usual histogram here. */
+		imp.getProcessor().setAutoThreshold(chosenAlg + " dark");
 	}
-	//Before: IJ.setAutoThreshold(imp, (chosenAlg + " dark"));
+	//Before V0.0.2: IJ.setAutoThreshold(imp, (chosenAlg + " dark"));
+	//V0.0.2 to V0.2.0: imp.getProcessor().setAutoThreshold(Method.valueOf(Method.class, chosenAlg), true);
 	imp.getProcessor().setSliceNumber(s);
+
+	
 	return imp.getProcessor().getMinThreshold();
 }
 
