@@ -75,8 +75,7 @@ public final class RidgeZ {
 	static final double XR = 1, OVERLAP = 6, COHERENCE = 15, KINK = 25, KINK_ARM = 2, SITE_ANGLE = 20, FIT = 3,
 			UNPAIRED = 0.5, BEND = 60, LONG = 4;
 	static final double TRACE_SIGMA = 1.0, TRACE_ANGLE = 40, TRACE_DIP = 0.9;
-	static final double MIN_PIECE = 2; // px: Steger's minimum length per plane; the user's minimum applies to the
-										// object
+	static final double MIN_PIECE = 2; // px: Steger's minimum length per plane, with no maximum; the user's minimum and maximum apply to the object
 
 	final int W, H, D;
 	final double a, w, tol;
@@ -156,13 +155,13 @@ public final class RidgeZ {
 			try {
 				watchdog.arm();
 				try {
-					ls = det.detectLines(ip, rs.sigma, rs.upperThreshold, rs.lowerThreshold, MIN_PIECE, rs.maxLength,
+					ls = det.detectLines(ip, rs.sigma, rs.upperThreshold, rs.lowerThreshold, MIN_PIECE, 0,
 							rs.darkLine, rs.correctPosition, rs.estimateWidth, rs.extendLine,
 							threeD ? OverlapOption.NONE : OverlapOption.SLOPE);	// not rs.resolveCrossings: in-focus always resolves, 3D pairs crossings itself
 					if (twoDLines) {
 						// here, inside the guard and the watchdog: a failure leaves this plane empty, not the image
 						lsS = new LineDetector().setLineWidth(w).detectLines(ip, rs.sigma, rs.upperThreshold, rs.lowerThreshold,
-								MIN_PIECE, rs.maxLength, rs.darkLine, rs.correctPosition, rs.estimateWidth, rs.extendLine,
+								MIN_PIECE, 0, rs.darkLine, rs.correctPosition, rs.estimateWidth, rs.extendLine,
 								OverlapOption.SLOPE);
 					}						
 				} finally {
@@ -343,26 +342,15 @@ public final class RidgeZ {
 		}
 		shortPieces(kept, zPk); // the short-piece rule, last
 
-		// objects: minimum length on the 3D object, physical painting, pieces joined
-		Map<Integer, double[]> obj = new HashMap<>();
-		for (int i = 0; i < N; i++)
-			if (kept[i]) {
-				int r = find(i);
-				double[] o = obj.computeIfAbsent(r, k -> new double[] { 0, 1e9, -1e9 });
-				float[] p = P.get(i);
-				o[0] += 1.0;
-				o[1] = Math.min(o[1], p[2]);
-				o[2] = Math.max(o[2], p[2]);
-			}
+		// objects: minimum and maximum length on the 3D object, physical painting, pieces joined
+		Map<Integer, Double> L3 = length3(kept);
 		Map<Integer, Integer> lab = new HashMap<>();
 		int[][] out = new int[D][W * H];
 		List<float[]> keptPts = new ArrayList<>();
 		for (int i = 0; i < N; i++)
 			if (kept[i]) {
 				int r = find(i);
-				double[] o = obj.get(r);
-				double L3 = Math.sqrt(o[0] * o[0] + Math.pow(Math.max(0, o[2] - o[1] - Z_DISC) * a, 2));
-				if (L3 < rs.minLength)
+				if (!rs.lengthFits(L3.get(r)))
 					continue;
 				int id = lab.computeIfAbsent(r, k -> lab.size() + 1);
 				float[] p = P.get(i);
@@ -371,6 +359,32 @@ public final class RidgeZ {
 			}
 		bridge(out, keptPts, 1.0);
 		return out;
+	}
+
+	/**
+	 * The length of each object (root) of the kept points, in px: its length in xy (RidgeSegmenter.length of the points'
+	 * pixel positions) and its z extent beyond one plane (Z_DISC), scaled by the voxel size, as the two sides of a right
+	 * triangle. So a standing cilium is as long as it is high.
+	 */
+	Map<Integer, Double> length3(boolean[] kept) {
+		Map<Integer, Set<Long>> xy = new HashMap<>();
+		Map<Integer, double[]> zr = new HashMap<>();
+		for (int i = 0; i < P.size(); i++)
+			if (kept[i]) {
+				int r = find(i);
+				float[] p = P.get(i);
+				xy.computeIfAbsent(r, k -> new HashSet<>())
+						.add(((long) Math.round(p[0]) << 32) | (Math.round(p[1]) & 0xffffffffL));
+				double[] z = zr.computeIfAbsent(r, k -> new double[] { 1e9, -1e9 });
+				z[0] = Math.min(z[0], p[2]);
+				z[1] = Math.max(z[1], p[2]);
+			}
+		Map<Integer, Double> len = new HashMap<>();
+		for (Map.Entry<Integer, Set<Long>> e : xy.entrySet()) {
+			double[] z = zr.get(e.getKey());
+			len.put(e.getKey(), Math.hypot(RidgeSegmenter.length(e.getValue()), Math.max(0, z[1] - z[0] - Z_DISC) * a));
+		}
+		return len;
 	}
 
 	/**
@@ -385,24 +399,15 @@ public final class RidgeZ {
 		if (mode == RidgeShortPieces.APART)
 			return;
 		java.util.TreeMap<Integer, List<float[]>> obj = new java.util.TreeMap<>();
-		Map<Integer, double[]> len = new HashMap<>();
 		for (int i = 0; i < P.size(); i++)
 			if (kept[i]) {
 				float[] p = P.get(i);
-				int r = find(i);
-				obj.computeIfAbsent(r, k -> new ArrayList<>()).add(new float[] { p[0], p[1], (float) (zPk[i] * a) });
-				double[] o = len.computeIfAbsent(r, k -> new double[] { 0, 1e9, -1e9 });
-				o[0] += 1.0;
-				o[1] = Math.min(o[1], p[2]);
-				o[2] = Math.max(o[2], p[2]);
+				obj.computeIfAbsent(find(i), k -> new ArrayList<>()).add(new float[] { p[0], p[1], (float) (zPk[i] * a) });
 			}
-		Set<Integer> long3D = new HashSet<>(); // the objects the minimum length keeps (as in run): only these take
-												// pieces
-		for (Map.Entry<Integer, double[]> e : len.entrySet()) {
-			double[] o = e.getValue();
-			if (Math.sqrt(o[0] * o[0] + Math.pow(Math.max(0, o[2] - o[1] - Z_DISC) * a, 2)) >= rs.minLength)
+		Set<Integer> long3D = new HashSet<>(); // the objects the minimum length keeps (as in run): only these take pieces
+		for (Map.Entry<Integer, Double> e : length3(kept).entrySet())
+			if (e.getValue() >= rs.minLength)
 				long3D.add(e.getKey());
-		}
 		java.util.TreeMap<Integer, Integer> pieces = RidgeShortPieces.find(obj, long3D, w, Z_DISC * a);
 		if (mode == RidgeShortPieces.DROP) {
 			for (int i = 0; i < P.size(); i++)

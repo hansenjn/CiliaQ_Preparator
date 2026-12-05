@@ -226,10 +226,11 @@ public class RidgeSegmenter {
 	 * Details:
 	 *  - the clean-up rules run per plane (RidgeCleanup); the pairs they keep apart are never joined, and the joins through z
 	 *    are made best first (largest overlap first), since the order matters once some joins are refused;
-	 *  - last, short pieces next to a filament are joined to it or dropped (step 6, RidgeShortPieces);
-	 *  - the minimum length applies to the finished object, measured on its projection (distinct line positions in xy, so a
-	 *    filament seen in several planes counts once); per plane Steger keeps pieces down to 2 px, so the short in-focus
-	 *    pieces of a tilted filament are not lost.
+	 *  - last, short pieces next to a filament are joined to it or dropped;
+	 *  - the minimum and the maximum length apply to the finished object, measured on its projection (length: the longest
+	 *    path through its line positions in xy, so a filament seen in several planes counts once); per plane Steger keeps
+	 *    pieces of 2 px and more, of any length, so the short in-focus pieces of a tilted filament are not lost and a
+	 *    filament longer than the maximum is removed as a whole.
 	 * @return labels per plane [z][y*W + x] numbered by object (not yet consecutive); nLinesOut[0] = lines detected,
 	 * nLinesOut[1] = planes on which the detector failed
 	 */
@@ -349,8 +350,12 @@ public class RidgeSegmenter {
 		// step 6, last: short pieces next to a filament, joined or dropped
 		Set<Integer> dropped = shortPieces(parent, hard, soft, linesZ, offset, D, rs);
 
-		// minimum length on the object: distinct line positions in xy
+		// minimum and maximum length on the object, measured on its line positions in xy
 		Map<Integer, Set<Long>> xy = xyByObject(parent, linesZ, offset, D);
+		Map<Integer, Double> len = new HashMap<Integer, Double>();
+		for (Map.Entry<Integer, Set<Long>> e : xy.entrySet()){
+			len.put(e.getKey(), length(e.getValue()));
+		}
 		int[][] out = new int[D][W * H];
 		for (int z = 0; z < D; z++)
 			for (int i = 0; i < W * H; i++) {
@@ -358,14 +363,15 @@ public class RidgeSegmenter {
 				if (l == 0)
 					continue;
 				int r = find(parent, offset[z] + l);
-				if (xy.get(r).size() < rs.minLength || dropped.contains(r))
+				if (!rs.lengthFits(len.get(r)) || dropped.contains(r)){
 					continue;
+				}
 				out[z][i] = r;
 			}
 		return out;
 	}
 
-	/** per object (root): its distinct line positions in xy (the minimum length counts them) */
+	/** per object (root): its distinct line positions in xy (rounded to pixels; its length is measured on them) */
 	static Map<Integer, Set<Long>> xyByObject(int[] parent, List<List<float[][]>> linesZ, int[] offset, int D) {
 		Map<Integer, Set<Long>> xy = new HashMap<Integer, Set<Long>>();
 		for (int z = 0; z < D; z++) {
@@ -403,7 +409,7 @@ public class RidgeSegmenter {
 		}
 		Set<Integer> kept = new HashSet<Integer>(); // the objects the minimum length keeps: only these take pieces
 		for (Map.Entry<Integer, Set<Long>> e : xyByObject(p, linesZ, offset, D).entrySet())
-			if (e.getValue().size() >= rs.minLength)
+			if (length(e.getValue()) >= rs.minLength)
 				kept.add(e.getKey());
 		for (Map.Entry<Integer, Integer> e : RidgeShortPieces.find(obj, kept, rs.lineWidth, 0).entrySet()) {
 			if (mode == RidgeShortPieces.DROP) {
@@ -446,15 +452,193 @@ public class RidgeSegmenter {
 		LineDetector det = new LineDetector().setLineWidth(rs.lineWidth);	// The resolver gets the user's width
 		watchdog.arm();						// start the clock for THIS plane
 		try {
-			return det.detectLines(ip, rs.sigma, rs.upperThreshold, rs.lowerThreshold, minLength, rs.maxLength, rs.darkLine,
+			return det.detectLines(ip, rs.sigma, rs.upperThreshold, rs.lowerThreshold, minLength,
+					0,	// 0: no maximum per plane
+					rs.darkLine,
 					rs.correctPosition, rs.estimateWidth, rs.extendLine, overlap);
 		} finally {
 			watchdog.disarm();				// plane finished (or threw) - stop the clock
 		}
 	}
 
-	/** Steger's minimum length per plane, in px: the user's minimum applies to the finished object. */
+	/** Steger's minimum length per plane, in px: the user's minimum and maximum apply to the finished object. */
 	static final double MIN_PIECE = 2;
+
+	/** The longest step of the length between two line positions, in px in x and in y: bridges a missing pixel. */
+	static final int LENGTH_STEP = 2;
+
+	/**
+	 * The length of an object in px: the longest of the shortest paths through its line positions in xy (Math.round of
+	 * the line points, as xyByObject keys them), in steps of up to LENGTH_STEP px in x and y, each as long as it is, plus
+	 * one pixel for the two half pixels at the ends (a straight line over n pixels: n). A filament seen in several planes
+	 * counts once, also where its positions differ by a pixel from plane to plane, and a diagonal counts its real length.
+	 * Two sweeps (from any position to the farthest, from there to the farthest again) give the longest path: exactly on
+	 * a tree, closely on the band of positions of a filament; a branched object is measured along its longest path. Pieces
+	 * farther apart than LENGTH_STEP (an object joined across a gap) are joined at their nearest positions, the nearest piece
+	 * first, as RidgeZ.bridge joins the pieces of a painted object (and at most BRIDGES times): the length runs through these
+	 * joins, as along the painted object.
+	 */
+	static double length(Set<Long> xy) {
+		final int n = xy.size();
+		if (n < 2)
+			return n;
+		long[] key = new long[n];
+		HashMap<Long, Integer> at = new HashMap<Long, Integer>(2 * n);
+		int k = 0;
+		for (long p : xy) {
+			key[k] = p;
+			at.put(p, k++);
+		}
+		final int s = LENGTH_STEP, most = (2 * s + 1) * (2 * s + 1) - 1;
+		int[][] nb = new int[n][];
+		double[][] nd = new double[n][];
+		int[] tn = new int[most];
+		double[] td = new double[most];
+		for (int i = 0; i < n; i++) {
+			int x = (int) (key[i] >> 32), y = (int) key[i], c = 0;
+			for (int dy = -s; dy <= s; dy++)
+				for (int dx = -s; dx <= s; dx++) {
+					if (dx == 0 && dy == 0)
+						continue;
+					Integer j = at.get(((long) (x + dx) << 32) | ((y + dy) & 0xffffffffL));
+					if (j == null)
+						continue;
+					tn[c] = j;
+					td[c++] = Math.sqrt(dx * dx + dy * dy);
+				}
+			nb[i] = java.util.Arrays.copyOf(tn, c);
+			nd[i] = java.util.Arrays.copyOf(td, c);
+		}
+		bridgePieces(key, nb, nd);
+		double[] d = new double[n];
+		java.util.Arrays.fill(d, Double.POSITIVE_INFINITY);
+		boolean[] measured = new boolean[n];
+		List<Integer> part = new ArrayList<Integer>();
+		double longest = 0;
+		for (int start = 0; start < n; start++) {
+			if (measured[start])
+				continue;
+			part.clear();
+			int far = (int) sweep(start, nb, nd, d, part)[0];
+			for (int i : part) {
+				measured[i] = true;
+				d[i] = Double.POSITIVE_INFINITY;
+			}
+			part.clear();
+			longest = Math.max(longest, sweep(far, nb, nd, d, part)[1]);
+			for (int i : part)
+				d[i] = Double.POSITIVE_INFINITY;
+		}
+		return longest + 1;
+	}
+
+	/** The most joins of pieces for one length, as RidgeZ.bridge makes at most for one painted object. */
+	static final int BRIDGES = 50;
+
+	/**
+	 * Joins the pieces of the positions (key; neighbour lists nb, steps nd), the nearest piece first: from the piece of
+	 * the first position, each time the piece nearest to the pieces joined so far, with one step between their nearest
+	 * positions (as long as it is), at most BRIDGES times. The same order as RidgeZ.bridge, with its k-d tree.
+	 */
+	static void bridgePieces(long[] key, int[][] nb, double[][] nd) {
+		final int n = key.length;
+		int[] piece = new int[n];
+		java.util.Arrays.fill(piece, -1);
+		int pieces = 0;
+		java.util.ArrayDeque<Integer> stack = new java.util.ArrayDeque<Integer>();
+		for (int i = 0; i < n; i++) {
+			if (piece[i] >= 0)
+				continue;
+			piece[i] = pieces;
+			stack.push(i);
+			while (!stack.isEmpty()) {
+				int u = stack.pop();
+				for (int v : nb[u])
+					if (piece[v] < 0) {
+						piece[v] = pieces;
+						stack.push(v);
+					}
+			}
+			pieces++;
+		}
+		if (pieces < 2)
+			return;
+		List<float[]> ps = new ArrayList<float[]>(n);
+		for (int i = 0; i < n; i++)
+			ps.add(new float[] { (int) (key[i] >> 32), (int) key[i], 0f });
+		boolean[] joined = new boolean[n];
+		for (int i = 0; i < n; i++)
+			joined[i] = piece[i] == piece[0];
+		for (int b = 0; b < BRIDGES; b++) {
+			int m = 0;
+			for (int j = 0; j < n; j++)
+				if (!joined[j])
+					m++;
+			if (m == 0)
+				return;
+			int[] js = new int[m];
+			m = 0;
+			for (int j = 0; j < n; j++)
+				if (!joined[j])
+					js[m++] = j;
+			RidgeZ.NearestTree t = new RidgeZ.NearestTree(ps, js, 0);	// a = 0: in xy
+			double best = Double.MAX_VALUE;
+			int bi = -1, bj = -1;
+			for (int i = 0; i < n; i++) {
+				if (!joined[i])
+					continue;
+				double[] r = t.nearest(ps.get(i), best);
+				if (r[0] >= 0) {
+					best = r[1];
+					bi = i;
+					bj = (int) r[0];
+				}
+			}
+			if (bi < 0)
+				return;
+			double step = Math.sqrt(best);
+			nb[bi] = java.util.Arrays.copyOf(nb[bi], nb[bi].length + 1);
+			nb[bi][nb[bi].length - 1] = bj;
+			nd[bi] = java.util.Arrays.copyOf(nd[bi], nd[bi].length + 1);
+			nd[bi][nd[bi].length - 1] = step;
+			nb[bj] = java.util.Arrays.copyOf(nb[bj], nb[bj].length + 1);
+			nb[bj][nb[bj].length - 1] = bi;
+			nd[bj] = java.util.Arrays.copyOf(nd[bj], nd[bj].length + 1);
+			nd[bj][nd[bj].length - 1] = step;
+			int pj = piece[bj];
+			for (int j = 0; j < n; j++)
+				if (piece[j] == pj)
+					joined[j] = true;
+		}
+	}
+
+	/** Shortest paths from one position over its part (collected in part); returns {the farthest position, its distance}. */
+	static double[] sweep(int from, int[][] nb, double[][] nd, double[] d, List<Integer> part) {
+		java.util.PriorityQueue<double[]> q = new java.util.PriorityQueue<double[]>((u, v) -> Double.compare(u[0], v[0]));
+		d[from] = 0;
+		part.add(from);
+		q.add(new double[] { 0, from });
+		int far = from;
+		while (!q.isEmpty()) {
+			double[] t = q.poll();
+			int i = (int) t[1];
+			if (t[0] > d[i])
+				continue;
+			if (d[i] > d[far])
+				far = i;
+			for (int m = 0; m < nb[i].length; m++) {
+				int j = nb[i][m];
+				double v = d[i] + nd[i][m];
+				if (v < d[j]) {
+					if (d[j] == Double.POSITIVE_INFINITY)
+						part.add(j);
+					d[j] = v;
+					q.add(new double[] { v, j });
+				}
+			}
+		}
+		return new double[] { far, d[far] };
+	}
 
 	/** the safety cap on lines per plane (see LINE_CAP_DIVISOR) */
 	static void checkCap(int nLines, int W, int H, int z, String messageStart) {

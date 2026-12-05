@@ -94,7 +94,7 @@ public class RidgeSettings implements Cloneable {
 	public double lowerThreshold = 0.0;
 	public double contrastHigh = 0.0;
 	public double contrastLow = 0.0;
-	public double maxLength = 0.0;			// 0 = unlimited
+	public double maxLength = 0.0;			// 0 = unlimited; like the minimum, it applies to the finished object (lengthFits)
 	public boolean darkLine = false;
 	public boolean correctPosition = true;
 	public boolean estimateWidth = true;
@@ -174,6 +174,14 @@ public class RidgeSettings implements Cloneable {
 		if (t.equals("drop")) return SHORT_DROP;
 		if (t.equals("apart") || t.equals("keep-apart")) return SHORT_APART;
 		return null;
+	}
+
+	/**
+	 * Whether a finished object of this length (px, RidgeSegmenter.length; in-focus and 3D add the z extent) is kept: at
+	 * least the minimum length and, when one is set, at most the maximum.
+	 */
+	boolean lengthFits(double length) {
+		return length >= minLength && (maxLength <= 0 || length <= maxLength);
 	}
 
 	/** The step-6 mode for RidgeShortPieces (APART, JOIN or DROP). */
