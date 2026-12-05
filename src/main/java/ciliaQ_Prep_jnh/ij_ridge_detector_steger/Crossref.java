@@ -33,11 +33,14 @@ package ciliaQ_Prep_jnh.ij_ridge_detector_steger;
  */
 public class Crossref implements Comparable<Crossref> {
 
+	/*	CiliaQ-MOD (modification 22): x and y switched from short to int.
+	 *	Before CiliaQ-MOD: short, so on a plane more than 32768 px wide or
+	 *	high they wrapped, and the detection failed or lost the lines beyond column 32767. */
 	/** The x. */
-	short x;
+	int x;
 
 	/** The y. */
-	short y;
+	int y;
 
 	/** The value. */
 	double value;
@@ -62,10 +65,12 @@ public class Crossref implements Comparable<Crossref> {
 	public int compareTo(Crossref arg0) {
 	    if (this.value > arg0.value) return -1;
 	    if (this.value < arg0.value) return 1;
-	    // CiliaQ-MOD: tie-break on position so the ordering is a TOTAL order and the sort is
-	    // independent of the input order (equal-response pixels are common on low-background images; the sort is
-	    // stable, so without a tie-break their order was the order they were collected in).
-	    if (this.x != arg0.x) return Short.compare(this.x, arg0.x);
-	    return Short.compare(this.y, arg0.y);
+	    /*
+	     * CiliaQ-MOD: tie-break on position so the ordering is a TOTAL order and the sort is
+	     * independent of the input order (equal-response pixels are common on low-background images; the sort is
+	     * stable, so without a tie-break their order was the order they were collected in).
+	     * */
+	    if (this.x != arg0.x) return Integer.compare(this.x, arg0.x);	// CiliaQ-MOD (modification 22): Integer, was Short
+	    return Integer.compare(this.y, arg0.y);
 	}
 }

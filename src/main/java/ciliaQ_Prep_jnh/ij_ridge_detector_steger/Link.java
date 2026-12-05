@@ -350,8 +350,8 @@ public class Link {
 			x = rl[i].r;
 			for (y = rl[i].cb; y <= rl[i].ce; y++) {
 				pos = LinesUtil.LINCOOR(x, y, width);
-				cross[k].x = (short) x;
-				cross[k].y = (short) y;
+				cross[k].x = x;	// CiliaQ-MOD (modification 22): no (short) casts, see Crossref
+				cross[k].y = y;
 				cross[k].value = eigval[pos];
 				cross[k].done = false;
 				k++;

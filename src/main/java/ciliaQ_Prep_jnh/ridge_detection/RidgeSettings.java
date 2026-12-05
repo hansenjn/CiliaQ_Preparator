@@ -63,7 +63,7 @@ public class RidgeSettings implements Cloneable {
 	public double lineWidth = 2.0;			// pixels, IN THE PREPROCESSED IMAGE
 	public double sensitivity = 8.0;		// line contrast = sensitivity x signal range; 8 suits sparse cilia in noisy ICC IF images (judged by eye on 29 stacks)
 	public double minLength = 10.0;			// pixels
-	public boolean resolveCrossings = true;	// OverlapOption.SLOPE when true; classic only: in-focus always resolves, 3D pairs crossings itself
+	public boolean resolveCrossings = true;	// OverlapOption.SLOPE when true; on stacks classic only; in-focus always resolves, 3D pairs crossings itself
 
 	/** z-stacks: how the lines of the planes become objects. Same result on a single plane. */
 	public static final String Z_CLASSIC = "Classic 2D (all planes)", Z_INFOCUS = "2D in-focus plane",
@@ -356,7 +356,7 @@ public class RidgeSettings implements Cloneable {
 				+ "\n(in a test on different image and cilia types, good values were 0.09 to 16, by data type and resolution).", help);
 		gd.setInsets(0, 5, 0); gd.addNumericField("Min. filament length (px) - set below shortest real filament", inst.minLength, 1);
 		gd.setInsets(0, 5, 0); gd.addCheckbox("Resolve crossings - trace filaments through crossings instead of ending there", inst.resolveCrossings);
-		gd.setInsets(0, 5, 0); gd.addMessage("(Resolve crossings applies to classic z method only; in-focus always resolves them; 3D pairs crossings across planes itself)", help);		
+		gd.setInsets(0, 5, 0); gd.addMessage("(On z-stacks, resolve crossings applies to the classic method only; in-focus: resolves always; 3D: own pairing method)", help);		
 		
 		gd.setInsets(0, 0, 0); gd.addMessage("----- Z-stacks -----", sub);
 		

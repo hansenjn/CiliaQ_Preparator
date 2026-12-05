@@ -682,6 +682,26 @@ public void run(String arg) {
 				IJ.log(PLUGIN_NAME + ": could not check " + dir[i] + name[i] + " for several series (" + e + ") - it is processed as one image.");
 			}
 		}
+	}else{
+		/*	New in V0.2.1: the series of open images. Bio-Formats gives every series of a file the same file name, so the
+		 *	outputs of several series of one file got the same name, and each overwrote the one before. Bio-Formats marks
+		 *	each image with its series (from 0). The file is checked for how many series it has, so that, as in the
+		 *	multi-task manager, a file of one series (or an image saved since as a tif) gets no series in its name. */
+		HashMap<String, Integer> seriesInFile = new HashMap<String, Integer>();
+		for(int i = 0; i < tasks; i++){
+			ImagePlus open = selectedTaskVariant.equals(taskVariant[0]) ? WindowManager.getCurrentImage() : allImps[i];
+			Object s = open == null ? null : open.getProperty(loci.plugins.in.ImagePlusReader.PROP_SERIES);
+			if(!(s instanceof Integer))	continue;
+			Integer n = seriesInFile.get(dir[i] + name[i]);
+			if(n == null){
+				n = countSeries(dir[i] + name[i]);
+				seriesInFile.put(dir[i] + name[i], n);
+			}
+			if(n > 1 && (Integer) s < n){
+				series [i] = (Integer) s;
+				totSeries [i] = n;
+			}
+		}
 	}
 	
 	
@@ -712,6 +732,7 @@ public void run(String arg) {
 	boolean isVirtual = false;
 	String reportPath = null;	// New in V0.2.1: set once an image's .tif is saved, so a failure after that still writes its report
 	boolean reportWritten = false;	// New in V0.2.1: set once its complete report is written, so a later failure leaves the report alone
+	HashSet<String> outputNames = new HashSet<String>();	// New in V0.2.1: the output names of this run, each used once (lower case)
 	
 	if(keepAwake) {
    		try {
@@ -835,15 +856,28 @@ public void run(String arg) {
 			if(totSeries [task] > 1) {
 				filePrefix += "_s" + (series[task] + 1);
 			}
+			filePrefix = dir[task] + filePrefix;
 			
-			filePrefix += "_CQP";
+			String nameEnd = "_CQP";
 			
 			if(chosenOutputName.equals(outputVariant[1])){
 				//saveDate
-				filePrefix += "_" + NameDateFormatter.format(startDate);
+				nameEnd += "_" + NameDateFormatter.format(startDate);
 			}
 			
-			filePrefix = dir[task] + filePrefix;
+			/*	New in V0.2.1: each output name once per run. Two images of one run could get the same name (e.g. cell.tif
+			 *	and cell.czi in one folder), and the later one overwrote the outputs of the earlier one without a word.
+			 *	Compared in lower case, as Windows and macOS do with file names. */
+			String outputName = filePrefix + nameEnd;
+			for(int k = 2; !outputNames.add(outputName.toLowerCase(Locale.ROOT)); k++){
+				outputName = filePrefix + "_" + k + nameEnd;
+			}
+			if(!outputName.equals(filePrefix + nameEnd)){
+				progress.notifyMessage("Task " + (task+1) + "/" + tasks + ": an earlier image of this run has the same output name ("
+						+ new File(filePrefix + nameEnd).getName() + "), so this one is saved as " + new File(outputName).getName()
+						+ " (.tif and .txt)", ProgressReporter.NOTIFICATION);
+			}
+			filePrefix = outputName;
 		   	
 			if(keepAwake) {
 				stayAwake();
@@ -1336,25 +1370,21 @@ public void run(String arg) {
 		   		
 		   		int indexOld, indexNew;
 		   		int cNew = 0;
-		   		for(int x = 0; x < procImp.getWidth(); x++){
-		   			for(int y = 0; y < procImp.getHeight(); y++){
-		   				for(int s = 0; s < procImp.getNSlices(); s++){
-		   					for(int f = 0; f < procImp.getNFrames(); f++){
-	   							cNew = 0;
-		   						for(int c = 0; c < procImp.getNChannels(); c++){
-		   							indexOld = procImp.getStackIndex(c+1, s+1, f+1)-1;
-			   						indexNew = tempImp.getStackIndex(c+cNew+1, s+1, f+1)-1;
-			   						tempImp.getStack().setVoxel(x, y, indexNew, procImp.getStack().getVoxel(x, y, indexOld));			   						
-		   							for(int i = 0; i < channelIDs.length; i++){
-		   								if(c+1 == channelIDs [i] && includeDuplicateChannel [i]){
-					   						cNew ++;
-					   						indexOld = imp.getStackIndex(c+1, s+1, f+1)-1;
-					   						indexNew = tempImp.getStackIndex(c+cNew+1, s+1, f+1)-1;
-					   						tempImp.getStack().setVoxel(x, y, indexNew, imp.getStack().getVoxel(x, y, indexOld));
-			   							}
-		   							}
+		   		for(int s = 0; s < procImp.getNSlices(); s++){
+		   			for(int f = 0; f < procImp.getNFrames(); f++){
+		   				cNew = 0;
+		   				for(int c = 0; c < procImp.getNChannels(); c++){
+		   					indexOld = procImp.getStackIndex(c+1, s+1, f+1)-1;
+		   					indexNew = tempImp.getStackIndex(c+cNew+1, s+1, f+1)-1;
+		   					copyPlane(procImp.getStack(), indexOld, tempImp.getStack(), indexNew);
+		   					for(int i = 0; i < channelIDs.length; i++){
+		   						if(c+1 == channelIDs [i] && includeDuplicateChannel [i]){
+		   							cNew ++;
+		   							indexOld = imp.getStackIndex(c+1, s+1, f+1)-1;
+		   							indexNew = tempImp.getStackIndex(c+cNew+1, s+1, f+1)-1;
+		   							copyPlane(imp.getStack(), indexOld, tempImp.getStack(), indexNew);
 		   						}
-		   					}					
+		   					}
 		   				}
 		   			}
 		   		}
@@ -3294,6 +3324,16 @@ private boolean validateAgainstImage(ImagePlus imp, int task){
 			ok = false;
 		}
 	}
+	/*	Expansion from seeds and the FRACTION methods hold a whole volume in one Java array, which takes at most
+	 *	MAX_ARRAY_LENGTH values. An image too large for that is refused here, with what to do instead. */
+	for(int c = 0; c < channelIDs.length; c++){
+		String tooLarge = tooLargeForOneArray(imp, c);
+		if(tooLarge != null){
+			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] + ": " + tooLarge
+				+ " Skipping this image.", ProgressReporter.ERROR);
+			ok = false;
+		}
+	}
 	// Warn about stack handling mismatches.
 	for(int c = 0; c < channelIDs.length; c++){
 		if(chosenAlgorithms [c].equals("CANNY 3D")) continue;
@@ -3360,6 +3400,55 @@ private boolean validateAgainstImage(ImagePlus imp, int task){
 		}
 	}
 	return ok;
+}
+
+/**	The most values one Java array takes: 2^31 - 1, less the few that some Java VMs keep for the array's header. */
+static final int MAX_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
+
+/**
+ * Expansion from seeds holds one time step of the channel in one Java array. The FRACTION methods hold the values they
+ * take their thresholds from: all slices, or one slice with a separate threshold per slice, of every time step unless
+ * each time step is thresholded independently. A maximum-intensity projection is one plane, which always fits.
+ *
+ * @param imp	the image
+ * @param c		the channel's index in channelIDs
+ * @return why the channel is too large for its method and what to do instead, or null if it fits
+ * 
+ * New in v0.2.1
+ */
+private String tooLargeForOneArray(ImagePlus imp, int c){
+	boolean expansion = EXPANSION_SEEDS.equals(chosenAlgorithms [c]);
+	boolean fraction = ciliaQ_Prep_jnh.fraction_threshold.FractionSettings.isFractionMethod(chosenAlgorithms [c])
+			&& !chosenStackMethods [c].equals(STACK_MIP);
+	
+	if(!expansion && !fraction) {
+		return null;
+	}
+
+	long plane = (long) imp.getWidth() * imp.getHeight();
+	long slices = expansion || !chosenStackMethods [c].equals(STACK_PER_SLICE) ? imp.getNSlices() : 1;
+	long frames = expansion || separateTimesteps [c] ? 1 : imp.getNFrames();
+	
+	if(plane * slices * frames <= MAX_ARRAY_LENGTH) {
+		return null;
+	}
+
+	String size = imp.getWidth() + " x " + imp.getHeight() + (slices > 1 ? " x " + slices + " slices" : "")
+			+ (frames > 1 ? " x " + frames + " time steps" : "") + " = " + String.format(Locale.US, "%,d", plane * slices * frames)
+			+ " voxels";
+	String tiles = "cut the image into tiles in x and y (e.g. with Image > Duplicate... of a rectangle) and process each tile.";
+	if(expansion){
+		return chosenAlgorithms [c] + " holds one time step in one Java array, which takes at most about 2.1 billion values,"
+				+ " and one time step of this image has " + size + ". To process it, " + tiles
+				+ " Let the tiles overlap by more than the largest object, so that every object is whole in one tile.";
+	}
+	String fits = "the stack handling '" + STACK_MIP + "'";
+	if(!chosenStackMethods [c].equals(STACK_PER_SLICE) && plane * frames <= MAX_ARRAY_LENGTH)
+		fits += " or '" + STACK_PER_SLICE + "'";
+	if(frames > 1 && plane * slices <= MAX_ARRAY_LENGTH)
+		fits += ", or thresholding every time step independently";
+	return chosenAlgorithms [c] + " takes its thresholds from " + size + " in one Java array, which takes at most about"
+			+ " 2.1 billion values. What fits: " + fits + ". Or " + tiles;
 }
 
 
@@ -3872,67 +3961,98 @@ private String recordRidge(String key, ciliaQ_Prep_jnh.ridge_detection.RidgeSett
 	return s;	// trailing space is harmless: macro options are space-separated
 }
 
+ /**
+  * Divides each plane of a channel by its own background to even out uneven illumination or variable cilium intensity.
+  * Since the result is a ratio, the output is a 32-bit image: 1 means as bright as the local background,
+  * 2 twice as bright. This way, cilia at a dim image edge reach similar values as cilia in the bright center,
+  * so a single threshold can segment both.
+  *
+  * The background of a plane is a Gaussian-blurred copy of that plane:
+  *	- {@code radius} is the sigma of the blur, in pixels (not in calibrated units such as µm)
+  *	- the blur is 2D and runs on each z-plane and time point separately, so neighbouring planes do not mix
+  *	- the blurred copy keeps the channel's bit depth, so for 8- and 16-bit images the background is rounded to whole
+  *	  numbers
+  * Choose the radius clearly larger than the structures to keep (e.g. several times the cilium width). Otherwise the
+  * blur follows the structures themselves, and dividing removes them along with the background.
+  *
+  * Where the background is 0, the ratio is not a number (0 / 0) or infinite (signal / 0). Since 8- and 16-bit
+  * backgrounds are rounded, this can happen in regions with no or almost no signal, e.g. black squares from stitching,
+  * or a background set to 0 by Subtract Background before this step. These voxels then carry NaN or Infinity in the
+  * output.
+  *
+  * v0.2.1: performance optimization. Each plane is now read and written as a whole pixel array, instead of a
+  * getVoxel/setVoxel call for every voxel and a new image for every plane. The value output is unchanged.
+  * This method can be about 3 × faster (developer tests on private data).
+  *
+  * @param imp the image to divide. Only its first channel is read, and {@code imp} itself is not changed.
+  * @param radius the sigma of the Gaussian blur that gives the background, in pixels
+  * @return a new 32-bit image with one channel and the slices, frames, calibration and overlay of {@code imp}
+  */
 ImagePlus divideByBackground(ImagePlus imp, double radius) {
 	ImagePlus outImp = IJ.createHyperStack("divided image", imp.getWidth(), imp.getHeight(), 1, imp.getNSlices(), imp.getNFrames(), 32);
 	outImp.setCalibration(imp.getCalibration());
 	outImp.setOverlay(imp.getOverlay());
-	ImagePlus tempImp;
+	final int n = imp.getWidth() * imp.getHeight();
+	
 	for(int s = 0; s < imp.getNSlices(); s++) {
 		for(int t = 0; t < imp.getNFrames(); t++) {
 			if(keepAwake) {
 				stayAwake();
 			}
-			
-			tempImp = IJ.createHyperStack("temp", imp.getWidth(), imp.getHeight(), 1, 1, 1, imp.getBitDepth());
-			for(int x = 0; x < imp.getWidth(); x++) {
-				for(int y = 0; y < imp.getHeight(); y++) {
-					tempImp.getStack().setVoxel(x, y, 0, imp.getStack().getVoxel(x, y, imp.getStackIndex(1 , s+1, t+1)-1));
-				}
-			}
-			
+
+			// The background: a copy of the plane, blurred at the channel's bit depth (New in v0.2.1: use ImageProcessor instead of voxel-wise copy-writing)
+			ij.process.ImageProcessor plane = imp.getStack().getProcessor(imp.getStackIndex(1, s+1, t+1));
+			ij.process.ImageProcessor background = plane.duplicate();
+			background.blurGaussian(radius);
+
 			if(keepAwake) {
 				stayAwake();
 			}
-			
-			tempImp.getProcessor().blurGaussian(radius);
-			for(int x = 0; x < imp.getWidth(); x++) {
-				for(int y = 0; y < imp.getHeight(); y++) {
-					outImp.getStack().setVoxel(x, y, outImp.getStackIndex(1, s+1, t+1)-1, 
-							imp.getStack().getVoxel(x, y, imp.getStackIndex(1 , s+1, t+1)-1) 
-							/ tempImp.getStack().getVoxel(x, y, 0));
-				}
+
+			float [] divided = (float []) outImp.getStack().getPixels(outImp.getStackIndex(1, s+1, t+1));
+			for(int i = 0; i < n; i++) {
+				divided [i] = (float) ((double) plane.getf(i) / (double) background.getf(i));
 			}
 		}
 	}
 	return outImp;	
 }
 
+/**
+ * Blurs each plane of an image with a 2D Gaussian, e.g. as the pre-blur that smooths noise before segmentation, so
+ * that a threshold gives connected cilia instead of scattered speckles.
+ *	- {@code radius} is the sigma of the blur, in pixels (not in calibrated units such as µm)
+ *	- every channel, z-plane and time point is blurred separately, so neighbouring planes do not mix
+ *	- the output keeps the bit depth of {@code imp}, so for 8- and 16-bit images the blurred values are rounded to
+ *	  whole numbers
+ *
+ * v0.2.1: performance optimization. Each plane is now copied, blurred and written to the output as a whole pixel
+ * array, instead of a getVoxel/setVoxel call for every voxel and a new image for every plane. The values are
+ * unchanged, since the plane is still blurred at the image's bit depth, and the old voxel-wise copies did not change
+ * any value. The method can now be 4.5 × faster (developer's tests with private data).
+ *
+ * @param imp the image to blur; it is not changed
+ * @param radius the sigma of the Gaussian blur, in pixels
+ * @return a new image with the dimensions, bit depth, calibration and overlay of {@code imp}
+ */
 ImagePlus blurGaussian(ImagePlus imp, double radius) {
 	ImagePlus outImp = IJ.createHyperStack("blurred image", imp.getWidth(), imp.getHeight(), 
 			imp.getNChannels(), imp.getNSlices(), imp.getNFrames(), imp.getBitDepth());
 	outImp.setCalibration(imp.getCalibration());
 	outImp.setOverlay(imp.getOverlay());
-	ImagePlus tempImp;
 	for(int c = 0; c < imp.getNChannels(); c++) {
 		for(int s = 0; s < imp.getNSlices(); s++) {
 			for(int t = 0; t < imp.getNFrames(); t++) {
 				if(keepAwake) {
 					stayAwake();
 				}
-				
-				tempImp = IJ.createHyperStack("temp", imp.getWidth(), imp.getHeight(), 1, 1, 1, imp.getBitDepth());
-				for(int x = 0; x < imp.getWidth(); x++) {
-					for(int y = 0; y < imp.getHeight(); y++) {
-						tempImp.getStack().setVoxel(x, y, 0, imp.getStack().getVoxel(x, y, imp.getStackIndex(c+1 , s+1, t+1)-1));
-					}
-				}
-				tempImp.getProcessor().blurGaussian(radius);
-				for(int x = 0; x < imp.getWidth(); x++) {
-					for(int y = 0; y < imp.getHeight(); y++) {
-						outImp.getStack().setVoxel(x, y, outImp.getStackIndex(c+1, s+1, t+1)-1, 
-								tempImp.getStack().getVoxel(x, y, 0));
-					}
-				}
+
+				// A blurred copy of the plane, copied into the output's own array (which outImp's processor may share)
+				ij.process.ImageProcessor plane = imp.getStack().getProcessor(imp.getStackIndex(c+1, s+1, t+1)).duplicate();
+				plane.blurGaussian(radius);
+				System.arraycopy(plane.getPixels(), 0, 
+						outImp.getStack().getPixels(outImp.getStackIndex(c+1, s+1, t+1)), 0,
+						imp.getWidth() * imp.getHeight());
 			}
 		}
 	}
@@ -4058,42 +4178,64 @@ private void markSegmentedChannels(ImagePlus outImp, ImagePlus imp){
 }
 
 /**
- * A copy of one channel of an image, with all its slices and frames, as a single-channel image of the same bit depth.
- * Since the segmentation methods, their statistics and their preprocessing work on one channel at a time, they get
- * such a copy. Preprocessing can therefore change the copy without changing the user's image. A Subtract Background
- * or a median filter applied before thresholding, for example, never reaches the image that is saved as the raw channel.
+ * Copies one plane of a stack into a plane of another stack.
+ * Both stacks must have the same width and height.
+ *	- same bit depth: the pixel array is copied as it is, into the target's own array (which the processor of its
+ *	  ImagePlus may share), so the values are identical
+ *	- another bit depth, e.g. an 8-bit output promoted to 16-bit to hold more than 255 labels: the plane is copied
+ *	  voxel by voxel, and setVoxel converts the values as before v0.2.1
  *
- * The copy keeps:
- * 	- the calibration (a copy of it), so methods that use the voxel size, such as spot detection and the z methods of
- * 	  ridge detection, measure the copy as they would the original;
- * 	- the overlay (a duplicate), only if copyOverlay is set.
+ * New in v0.2.1, since copying whole arrays instead of single voxels can make copyChannel about 40 × faster
+ * (based on developer's test on private data).
  *
- * @param imp	the image to copy from
- * @param channel	the channel to copy, 1-based (1 <= channel <= the number of channels of imp)
- * @param adjustDisplayRangeTo12bit	if true, the display range is set to 0-4095, the range of 12-bit camera data stored
- * 									in a 16-bit image, so such a copy looks right when shown
- * @param copyOverlay	if true and imp has an overlay, the copy gets a duplicate of it
- * @return the new single-channel image
+ * @param from		the stack to copy from
+ * @param fromIndex	the plane to copy, 0-based
+ * @param to		the stack to copy into, with the width and height of from
+ * @param toIndex	the plane to copy into, 0-based
  */
 private ImagePlus copyChannel(ImagePlus imp, int channel, boolean adjustDisplayRangeTo12bit, boolean copyOverlay){
 	ImagePlus impNew = IJ.createHyperStack("channel image", imp.getWidth(), imp.getHeight(), 1, imp.getNSlices(), imp.getNFrames(), imp.getBitDepth());
-	int index = 0, indexNew = 0;
-	
-	for(int x = 0; x < imp.getWidth(); x++){
-		for(int y = 0; y < imp.getHeight(); y++){
-			for(int s = 0; s < imp.getNSlices(); s++){
-				for(int f = 0; f < imp.getNFrames(); f++){
-					index = imp.getStackIndex(channel, s+1, f+1)-1;
-					indexNew = impNew.getStackIndex(1, s+1, f+1)-1;
-					impNew.getStack().setVoxel(x, y, indexNew, imp.getStack().getVoxel(x, y, index));
-				}					
-			}
+	for(int s = 0; s < imp.getNSlices(); s++){
+		for(int f = 0; f < imp.getNFrames(); f++){
+			copyPlane(imp.getStack(), imp.getStackIndex(channel, s+1, f+1)-1,
+					impNew.getStack(), impNew.getStackIndex(1, s+1, f+1)-1);
 		}
 	}
-	if(adjustDisplayRangeTo12bit)	impNew.setDisplayRange(0, 4095);
-	if(copyOverlay && imp.getOverlay() != null)	impNew.setOverlay(imp.getOverlay().duplicate());
+	if(adjustDisplayRangeTo12bit) {
+		impNew.setDisplayRange(0, 4095);
+	}
+	if(copyOverlay && imp.getOverlay() != null) {
+		impNew.setOverlay(imp.getOverlay().duplicate());
+	}
 	impNew.setCalibration(imp.getCalibration());
 	return impNew;
+}
+
+/**
+ * Copies one plane of a stack into a plane of another stack of the same width and height, into the target's own pixel
+ * array (which the processor of its ImagePlus may share). Plane by plane, not voxel by voxel with getVoxel and setVoxel,
+ * because that is many times faster on large stacks. The values are the same.
+ *
+ * @param from		the stack to copy from
+ * @param fromIndex	the plane to copy, 0-based
+ * @param to		the stack to copy into
+ * @param toIndex	the plane to copy into, 0-based
+ * 
+ * New in V0.2.1
+ */
+private static void copyPlane(ImageStack from, int fromIndex, ImageStack to, int toIndex){
+	Object source = from.getPixels(fromIndex+1), target = to.getPixels(toIndex+1);
+	if(source.getClass() == target.getClass()){
+		// the same bit depth: the pixel array as it is
+		System.arraycopy(source, 0, target, 0, from.getWidth() * from.getHeight());
+		return;
+	}
+	// another bit depth, e.g. an output promoted for labels: setVoxel converts the values as before
+	for(int y = 0; y < from.getHeight(); y++){
+		for(int x = 0; x < from.getWidth(); x++){
+			to.setVoxel(x, y, toIndex, from.getVoxel(x, y, fromIndex));
+		}
+	}
 }
 
 /**
@@ -5632,31 +5774,61 @@ private void warnOnHysteresisThresholdOrder(double thresholds [][], int channel,
 }
 
 /**
- * @return maximum-intensity-projection image of the specified stack range in the input ImagePlus (imp)
- * startSlice = first slice included into projection (1 < startSlice < NSlices)
- * endSlice = last slice included into projection (1 < endSlice < NSlices)
- * */
+ * Projects a range of planes of an image onto one plane, keeping for each pixel the brightest value along z (maximum
+ * intensity projection). This way, cilia that lie in different z-planes all appear in a single 2D image and the 
+ * image histrogram has a larger fraction of "cilia" voxels compared to a whole-stack histrogram, which can help
+ * some intenstiy threshold algorithm to better distinguish cilia and background.
+ *	- {@code startSlice} and {@code endSlice} are 1-based stack positions, and both are included. Values outside the
+ *	  stack are moved to its first and last plane.
+ *	- the output has the bit depth and calibration of {@code imp}, and the values are kept exactly, since a float holds
+ *	  every 8-, 16- and 32-bit value
+ *	- negative 32-bit values are kept, e.g. after a background subtraction that leaves values below 0
+ *	- NaN voxels of a 32-bit image are skipped, so a pixel is NaN only if its whole column is NaN, e.g. in the black
+ *	  squares of a stitched image stored as NaN. For 8- and 16-bit images, such a pixel would be 0.
+ *
+ * v0.2.1: performance optimization. The maximum of each pixel is now collected plane by plane from whole pixel arrays,
+ * instead of a getVoxel call for every voxel. The values are unchanged, since 8-, 16- and 32-bit values fit exactly
+ * into the float array. About 4 × faster (in a measurement by developer on private test images).
+ * 
+ * Also new in v0.2.1: the maximum starts at -Infinity instead of 0; before, negative 32-bit values were set to 0.
+ *
+ * @param imp the image to project; it is not changed
+ * @param startSlice the first plane in the projection, 1-based stack position
+ * @param endSlice the last plane in the projection, 1-based stack position
+ * @return a new single-plane image with the maximum of each pixel over the planes startSlice to endSlice
+ */
 private ImagePlus maximumProjection(ImagePlus imp, int startSlice, int endSlice){
 	//reset borders, if indicated start / end does not fit stack size
-	if(startSlice < 1)	startSlice=1;
-	if(endSlice > imp.getStackSize())	endSlice = imp.getStackSize();
+	if(startSlice < 1) {
+		startSlice=1;
+	}
+	if(endSlice > imp.getStackSize()) {
+		endSlice = imp.getStackSize();
+	}
 	
 	//generate maximum intensity projection
 	ImagePlus outImp = IJ.createImage("MIP", imp.getWidth(), imp.getHeight(), 1, imp.getBitDepth());
-	double maximumAtPos;
-	for(int x = 0; x < imp.getWidth(); x++){
-		for(int y = 0; y < imp.getHeight(); y++){
-			maximumAtPos = Double.NEGATIVE_INFINITY;	// New in V0.2.1: not 0, which clipped negative 32-bit values
-			for(int z = startSlice-1; z < endSlice; z++){
-				if(imp.getStack().getVoxel(x,y,z) > maximumAtPos){
-					maximumAtPos = imp.getStack().getVoxel(x,y,z);
-				}
+	
+	// the maximum of every pixel, plane by plane (float holds every 8-, 16- and 32-bit value exactly)
+	final int n = imp.getWidth() * imp.getHeight();
+	float [] maximumAtPos = new float [n];
+	Arrays.fill(maximumAtPos, Float.NEGATIVE_INFINITY);	// New in V0.2.1: not 0, which clipped negative 32-bit values
+	for(int z = startSlice-1; z < endSlice; z++){
+		ij.process.ImageProcessor plane = imp.getStack().getProcessor(z+1);
+		for(int i = 0; i < n; i++){
+			if(plane.getf(i) > maximumAtPos [i]){
+				maximumAtPos [i] = plane.getf(i);
 			}
-			if(maximumAtPos == Double.NEGATIVE_INFINITY) {
+		}
+	}
+	for(int y = 0; y < imp.getHeight(); y++){
+		for(int x = 0; x < imp.getWidth(); x++){
+			double maximum = maximumAtPos [y * imp.getWidth() + x];
+			if(maximum == Double.NEGATIVE_INFINITY) {
 				// no number in this column
-				maximumAtPos = imp.getBitDepth() == 32 ? Double.NaN : 0.0;
+				maximum = imp.getBitDepth() == 32 ? Double.NaN : 0.0;
 			}
-			outImp.getStack().setVoxel(x,y,0,maximumAtPos);
+			outImp.getStack().setVoxel(x,y,0,maximum);
 		}
 	}
 	outImp.setCalibration(imp.getCalibration());
@@ -5701,31 +5873,41 @@ private double getSingleSliceImageThreshold (ImagePlus imp, int s, String chosen
 
 
 /**
- * @return a new ImagePlus exlusively containing the selected <timepoint> of the ImagePlus <imp>
- * Range of <timepoint>: 1 <= timepoint <= imp.getNFrames()
- * */
+ * A copy of a range of time points of an image, with all their z-planes.
+ *	- {@code firstTimepoint} and {@code lastTimepoint} are 1-based, and both are included
+ *	  (1 <= firstTimepoint <= lastTimepoint <= imp.getNFrames()); this is not checked
+ *	- only channel 1 is copied, since every caller passes a single-channel image. With several channels, the other
+ *	  channels of the output would stay 0.
+ *	- the output keeps the bit depth and calibration of {@code imp}, and gets a duplicate of its overlay if
+ *	  {@code copyOverlay} is set
+ *
+ * v0.2.1: performance optimization. Each plane is now copied as a whole pixel array (see copyPlane), instead of a
+ * getVoxel/setVoxel call for every voxel. Since the output always has the bit depth of imp, the arrays are copied as
+ * they are, and the old voxel-wise copy did not change any value either, so the copy is identical. About 75 × faster
+ * (in the developer's measurement of private test data).
+ *
+ * @param imp the image to copy from, with one channel; it is not changed
+ * @param firstTimepoint the first time point to copy, 1-based
+ * @param lastTimepoint the last time point to copy, 1-based
+ * @param copyOverlay if true, the copy gets a duplicate of the overlay of imp
+ * @return a new image with the time points firstTimepoint to lastTimepoint of imp, numbered from 1
+ */
 private ImagePlus getSelectedTimepoints (ImagePlus imp, int firstTimepoint, int lastTimepoint, boolean copyOverlay){
 	ImagePlus outImp = IJ.createHyperStack("Selected Timepoints", imp.getWidth(), imp.getHeight(),
 			imp.getNChannels(), imp.getNSlices(), lastTimepoint-firstTimepoint+1, imp.getBitDepth());
-//	outImp.setOpenAsHyperStack(true);
-	int zO, zN;
 	for(int t = firstTimepoint; t <= lastTimepoint; t++){
 		if(keepAwake) {
 			stayAwake();
 		}
-		for(int x = 0; x < imp.getWidth(); x++){
-			for(int y = 0; y < imp.getHeight(); y++){
-				for(int s = 0; s < imp.getNSlices(); s++){
-					zO = imp.getStackIndex(1, (s+1), t) - 1;
-					zN = outImp.getStackIndex(1, s+1, t - firstTimepoint + 1) - 1;
-					outImp.getStack().setVoxel(x, y, zN, imp.getStack().getVoxel(x, y, zO));	
-				}
-			}
+		for(int s = 0; s < imp.getNSlices(); s++){
+			copyPlane(imp.getStack(), imp.getStackIndex(1, s+1, t)-1, outImp.getStack(), outImp.getStackIndex(1, s+1, t - firstTimepoint + 1)-1);
 		}
-	}	
+	}
 	outImp.setOpenAsHyperStack(true);
 	outImp.setCalibration(imp.getCalibration());
-	if(copyOverlay) outImp.setOverlay(imp.getOverlay().duplicate());	
+	if(copyOverlay && imp.getOverlay() != null) {
+		outImp.setOverlay(imp.getOverlay().duplicate());
+	}
 	return outImp;
 }
 
@@ -6273,6 +6455,26 @@ public static void rethrowIfRunEnds(Throwable e){
 	}
 	if(e instanceof RuntimeException && ij.Macro.MACRO_CANCELED.equals(e.getMessage())) {
 		throw (RuntimeException) e;
+	}
+}
+
+/**
+ * New in V0.2.1: the number of series in a file, as Bio-Formats reads it (the metadata only); 1 if it cannot be read.
+ */
+private static int countSeries(String path){
+	loci.formats.ImageReader reader = new loci.formats.ImageReader();
+	try{
+		reader.setId(path);
+		return Math.max(1, reader.getSeriesCount());
+	}catch(Throwable e){
+		rethrowIfRunEnds(e);
+		return 1;
+	}finally{
+		try{
+			reader.close();
+		}catch(Exception e){
+			// the file is then closed when Fiji ends
+		}
 	}
 }
 

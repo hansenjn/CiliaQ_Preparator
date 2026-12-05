@@ -164,7 +164,7 @@ public class SpotSettings {
 		double half = 2.0 * (variation / (2.0 * FWHM));		// half the scale range, from the diameter variation
 		double lo = Math.max(0.4, centre - half);		// smallest sigma, floored so it is never degenerate
 		double hi = Math.max(lo, centre + half);		// largest sigma
-		if (hi - lo < 1e-6) return new double[] { centre };	// range collapsed -> a single scale
+		if (hi - lo < 1e-6) return new double[] { lo };		// range collapsed -> a single scale (lo, so the floor holds there too)
 		return new double[] { lo, 0.5 * (lo + hi), hi };	// three scales: low, mid, high
 	}
 	

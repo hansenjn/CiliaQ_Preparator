@@ -80,6 +80,8 @@ Further bugs found along the way were fixed as well; several of them change whic
 - Modification 20 keeps the angles of split lines without width estimation (no change in CiliaQ's output).
 - Modification 21 measures the direction at each end of a line from that end and lets a tiny line in a junction
   take only one joint; it **changes the output**.
+- Modification 22 stores coordinates as int, so planes more than 32,768 px wide or high work (they failed or lost
+  lines before when stored as short); it changes nothing on smaller planes.
 
 Every modified file carries an inline comment marked `// CiliaQ-MOD:` at the point of change.
 
@@ -275,6 +277,14 @@ routed along another. `resolveByJunctionClusters` replaces the merge step:
    crossing filaments: noisy stacks gave about 10 % fewer objects, since fewer short pieces are split off; crossings
    were resolved as before; and a curl that returns to its junction stays part of its filament.
 
+22. **Coordinates as int** (`Crossref.java`, `Chord.java`, `Threshold.java`, `Link.java`) — **changes the output**
+   only on planes more than 32,768 px wide or high. The starting points of the lines (`Crossref`) and the chords of
+   the region above the upper threshold (`Chord`) stored their coordinates as `short`, which wrapped there: a line
+   across column 32,768 stopped the detection with a NegativeArraySizeException, a plane higher than 32,768 px with
+   an ArrayIndexOutOfBoundsException, and lines further right than column 32,767 were lost without an error. Now they
+   are `int`, so the limit is ImageJ's own (a plane of fewer than 2^31 pixels). Tested on synthetic planes of
+   33,000 x 64 and 64 x 33,000 px: every line found; on smaller planes the output is identical.
+
 Besides these, some comments were polished (wording only, no change to the code).
 
 ### Scope / what was NOT changed
@@ -301,8 +311,8 @@ of it was missed. Nothing in this package changed for it.
 On 2026-10-29, we submitted a **pull request** with the determinism fixes, modifications 2–6
 (https://github.com/thorstenwagner/ij-ridgedetection/pull/42).
 
-Modifications 8, 9, 11, 12 and 14 to 21 are **not** reported yet. The bugs of 8 and 9 are also in the released 1.4.1;
-those of 11, 12 and 14 to 21 are in the upstream code this copy was taken from. A second pull request waits until #42 is accepted, since
+Modifications 8, 9, 11, 12 and 14 to 22 are **not** reported yet. The bugs of 8 and 9 are also in the released 1.4.1;
+those of 11, 12 and 14 to 22 are in the upstream code this copy was taken from. A second pull request waits until #42 is accepted, since
 the plugin is listed as unmaintained.
 
 ## Maintenance note

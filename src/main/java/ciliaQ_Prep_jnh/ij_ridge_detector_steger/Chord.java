@@ -21,18 +21,20 @@
  */
 package ciliaQ_Prep_jnh.ij_ridge_detector_steger;
 
-// TODO: Auto-generated Javadoc
 /**
  * The Class Chord.
  */
 public class Chord {
-
+	/*	CiliaQ-MOD (modification 22): r, cb and ce switched from short to int.
+	 *	Before CiliaQ-MOD: short, which wrapped on a plane more than
+	 *	32768 px wide or high (see Crossref). */
+	
 	/** The r. */
-	short r; /* row coordinate of the chord */
+	int r; /* row coordinate of the chord */
 
 	/** The cb. */
-	short cb; /* column coordinate of the start of the chord */
+	int cb; /* column coordinate of the start of the chord */
 
 	/** The ce. */
-	short ce; /* column coordinate of the end of the chord */
+	int ce; /* column coordinate of the end of the chord */
 }
