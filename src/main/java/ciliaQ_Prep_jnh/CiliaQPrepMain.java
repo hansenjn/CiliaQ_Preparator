@@ -12,7 +12,7 @@ package ciliaQ_Prep_jnh;
 * GNU General Public License for more details.
 * 
 * Copyright (C) Jan Niklas Hansen
-* Date: September 29, 2019 (This Version: November 25, 2026)
+* Date: September 29, 2019 (This Version: December 5, 2026)
 *   
 * For any questions please feel free to contact me (jan.hansen@uni-bonn.de).
 * =============================================================================== */
@@ -233,6 +233,7 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 	 */
 	long maskVoxelCount [];
 	long zeroIntensityVoxelCount [];
+	long infiniteVoxelCount [];	// after preprocessing
 	int currentChannelIndex = -1;
 	
 	/**
@@ -290,6 +291,7 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 			+ "  - The maximum projection of a 32-bit channel keeps negative values (they were set to 0 before).\n"
 			+ "  - Thresholds per slice, of the maximum projection (default) and of 2D images are as in ImageJ's\n"
 			+ "    Threshold dialog; earlier versions gave one histogram bin lower in ImageJ 1.54g and later.\n"
+			+ "    Voxels that are not a number (NaN) or infinite no longer distort threshold algorithms.\n"
 			+ "  - Images of one run no longer overwrite each other's outputs (series of open files: _s1, _s2, ...).\n"
 			+ "\n"
 			+ "Help:\n"
@@ -928,6 +930,9 @@ public void run(String arg) {
 			}
 			if(zeroIntensityVoxelCount != null) {
 				Arrays.fill(zeroIntensityVoxelCount, 0L);
+			}
+			if(infiniteVoxelCount != null) {
+				Arrays.fill(infiniteVoxelCount, 0L);
 			}
 			currentChannelIndex = -1;
 			lastFallbackNote = null;
@@ -2925,6 +2930,7 @@ private void initChannelArrays(int n){
 	fractionSettings = new ciliaQ_Prep_jnh.fraction_threshold.FractionSettings [n];
 	maskVoxelCount = new long [n];				// zero-intensity loss warning
 	zeroIntensityVoxelCount = new long [n];
+	infiniteVoxelCount = new long [n];
 	phansalkarSettings = new ciliaQ_Prep_jnh.local_threshold.PhansalkarSettings [n];
 	pendingExpansionLabels = new int [n][][];
 	pendingExpansionChannel = new int [n];
@@ -3239,14 +3245,13 @@ private boolean validateSettings(){
 		}
 
 		/*	Divide-by-background computes value / blurredValue in 32-bit. Where the blurred background is ~0 the
-		 *	result is Inf or NaN. Changed V0.2.1: the text said "nothing will be detected" - in fact such voxels
-		 *	PASS the threshold (segmentImage removes a voxel only if value < threshold, which is false for NaN and
-		 *	Inf), so the mask fills the background there. */
+		 *	result is Inf or NaN. Changed V0.2.1: the text said "nothing will be detected" - in fact +Infinity voxels
+		 *	PASS every finite threshold, so the mask fills the background there. NaN voxels (0 / 0) pass none (segmentImage). */
 		if(divideBackground [c]){
 			warn("Channel " + channelIDs [c] + ": 'Divide by Background' fills the mask where the background is (close to) zero.",
-				"It divides by a blurred copy of the image. Where the background of this channel is (close to) zero -"
-				+ "\nfor example in a channel that was already background-subtracted - the result is infinite or"
-				+ "\nundefined, and such voxels pass every threshold, so the background becomes foreground there."
+				"It divides by a blurred copy of the image. Where the background of this channel is (close to) zero "
+				+ "\n(e.g., in a channel that was already background-subtracted) the result is infinite or"
+				+ "\nundefined, and infinite voxels pass every threshold, so the background becomes foreground there."
 				+ "\nPrefer 'Subtract Background' for such images."
 				+ divideNote(c)); // New in V0.2.1: divideNote
 		}
@@ -3365,7 +3370,8 @@ private boolean validateSettings(){
  * or infinite mean for the method and the segmentation style of channel c:
  * 	- FRACTION, PHANSALKAR and ridge detection of dark lines (also as ridge seeds) cannot work with them, so an image that
  * 	  has them is not processed (nonFiniteMessage);
- * 	- with the other thresholds, the third segmentation style keeps the voxels that are not a number out of the mask.
+ * 	- for the other methods it adds nothing: voxels that are not a number pass no threshold (segmentImage) and 
+ *    infinite voxels pass every threshold.
  */
 private String divideNote(int c){
 	String alg = chosenAlgorithms [c];
@@ -3376,10 +3382,6 @@ private String divideNote(int c){
 			|| ciliaQ_Prep_jnh.local_threshold.PhansalkarSettings.NAME.equals(alg)){
 		return "\n" + (darkRidge ? "Ridge detection of dark lines" : alg) + " cannot work with such voxels: an image that has"
 				+ " them is not processed. Try other preprocessing, e.g. Subtract Background.";
-	}
-	if(!zeroStaysBackground && (usesAutoThresholds(alg) || "CUSTOM threshold".equals(alg))){
-		return "\nThe segmentation style '" + intensityVariant [2] + "' keeps the voxels that are not a number"
-				+ " out of the mask, whatever the threshold (infinite ones still pass).";
 	}
 	return "";
 }
@@ -4249,20 +4251,25 @@ private void markSegmentedChannels(ImagePlus outImp, ImagePlus imp){
 }
 
 /**
- * Copies one plane of a stack into a plane of another stack.
- * Both stacks must have the same width and height.
- *	- same bit depth: the pixel array is copied as it is, into the target's own array (which the processor of its
- *	  ImagePlus may share), so the values are identical
- *	- another bit depth, e.g. an 8-bit output promoted to 16-bit to hold more than 255 labels: the plane is copied
- *	  voxel by voxel, and setVoxel converts the values as before v0.2.1
+ * A copy of one channel of an image, with all its slices and frames, as a single-channel image of the same bit depth.
+ * Since the segmentation methods, their statistics and their preprocessing work on one channel at a time, they get
+ * such a copy. Preprocessing can therefore change the copy without changing the user's image. A Subtract Background
+ * or a median filter applied before thresholding, for example, never reaches the image that is saved as the raw channel.
  *
- * New in v0.2.1, since copying whole arrays instead of single voxels can make copyChannel about 40 × faster
- * (based on developer's test on private data).
+ * The copy keeps:
+ * 	- the calibration (a copy of it), so methods that use the voxel size, such as spot detection and the z methods of
+ * 	  ridge detection, measure the copy as they would the original;
+ * 	- the overlay (a duplicate), only if copyOverlay is set.
  *
- * @param from		the stack to copy from
- * @param fromIndex	the plane to copy, 0-based
- * @param to		the stack to copy into, with the width and height of from
- * @param toIndex	the plane to copy into, 0-based
+ * Changed in V0.2.1: copied plane by plane (copyPlane) instead of voxel by voxel; the values are the same, and the copy
+ * is about 40 × faster (developer's test on private data).
+ *
+ * @param imp	the image to copy from
+ * @param channel	the channel to copy, 1-based (1 <= channel <= the number of channels of imp)
+ * @param adjustDisplayRangeTo12bit	if true, the display range is set to 0-4095, the range of 12-bit camera data stored
+ * 									in a 16-bit image, so such a copy looks right when shown
+ * @param copyOverlay	if true and imp has an overlay, the copy gets a duplicate of it
+ * @return the new single-channel image
  */
 private ImagePlus copyChannel(ImagePlus imp, int channel, boolean adjustDisplayRangeTo12bit, boolean copyOverlay){
 	ImagePlus impNew = IJ.createHyperStack("channel image", imp.getWidth(), imp.getHeight(), 1, imp.getNSlices(), imp.getNFrames(), imp.getBitDepth());
@@ -4283,16 +4290,20 @@ private ImagePlus copyChannel(ImagePlus imp, int channel, boolean adjustDisplayR
 }
 
 /**
- * Copies one plane of a stack into a plane of another stack of the same width and height, into the target's own pixel
- * array (which the processor of its ImagePlus may share). Plane by plane, not voxel by voxel with getVoxel and setVoxel,
- * because that is many times faster on large stacks. The values are the same.
+ * Copies one plane of a stack into a plane of another stack of the same width and height.
+ *	- same bit depth: the whole pixel array, into the target's own array (which the processor of its ImagePlus may
+ *	  share), so the values are identical; copyChannel is about 40 × and getSelectedTimepoints about 75 × faster
+ *	  this way than with a getVoxel / setVoxel per voxel as done in other copy calls in previous versions
+ *    (developer's tests on private data)
+ *	- another bit depth, e.g. into an output promoted to 16-bit to hold more than 255 labels: voxel by voxel, and
+ *	  setVoxel converts the values, as the voxel-wise copies before V0.2.1 did
+ *
+ * New in V0.2.1
  *
  * @param from		the stack to copy from
  * @param fromIndex	the plane to copy, 0-based
- * @param to		the stack to copy into
+ * @param to		the stack to copy into, with the width and height of from
  * @param toIndex	the plane to copy into, 0-based
- * 
- * New in V0.2.1
  */
 private static void copyPlane(ImageStack from, int fromIndex, ImageStack to, int toIndex){
 	Object source = from.getPixels(fromIndex+1), target = to.getPixels(toIndex+1);
@@ -4421,7 +4432,7 @@ private void segmentImageWithSurface(ImagePlus imp, float [] surface, int surfac
 			if(pxintensity < threshold || (strict && pxintensity == threshold) || staysBackground(pxintensity)){
 				imp.getStack().setVoxel( x, y, z, 0.0);
 			}else{
-				countSegmentedVoxel(imp, x, y, z);		// zero-intensity loss warning
+				countSegmentedVoxel(imp, x, y, z, pxintensity);		// zero-intensity loss warning, infinite voxels
 				if(keepIntensities == false){
 					imp.getStack().setVoxel( x, y, z, maxValue);
 				}
@@ -4590,10 +4601,15 @@ private void reportMaskMetrics(ImagePlus procImp, ImagePlus origImp, TextCollect
 				int n = procImp.getWidth() * procImp.getHeight();
 				total += n;
 				for(int i = 0; i < n; i++){
-					if(pOut.getf(i) != 0f)	fg++;
-					if(pIn.getf(i) != 0f){
+					// v == v: a number. A voxel that is not a number (NaN) counts as neither foreground nor signal
+					float vOut = pOut.getf(i), vIn = pIn.getf(i);
+					boolean outSet = vOut != 0f && vOut == vOut;
+					if(outSet) {
+						fg++;
+					}
+					if(vIn != 0f && vIn == vIn){
 						origNonZero++;
-						if(pOut.getf(i) != 0f) {
+						if(outSet) {
 							keptNonZero++;	// non-zero in the input AND kept in the mask
 						}
 					}
@@ -4624,13 +4640,34 @@ private void reportMaskMetrics(ImagePlus procImp, ImagePlus origImp, TextCollect
 			}
 		}
 
+		/*	New in V0.2.1: segmented voxels that were +Infinity after preprocessing, e.g. Divide by Background where the
+		 *	blurred background is 0 (at 8 bit around dim pixels or dim objects in an empty area). They pass every finite
+		 *	threshold whatever their intensity, so they can make up most of a mask without being seen as such
+		 *	(developer test on private tissue image data). */
+		if(infiniteVoxelCount != null && c < infiniteVoxelCount.length && infiniteVoxelCount [c] > 0){
+			/*	The share of the voxels that entered the mask (maskVoxelCount, counted with the infinite ones), not of the
+			 *	output's non-zero voxels: with "keep intensities" a voxel that is 0 in the raw channel enters the mask but
+			 *	is 0 in the output (the zero-intensity warning above). Expansion counts no maskVoxelCount; its labels are
+			 *	all non-zero, so fg is its mask. */
+			long inf = infiniteVoxelCount [c];
+			long segmented = maskVoxelCount [c] > 0 ? maskVoxelCount [c] : fg;
+			double infPct = 100.0 * inf / Math.max(1, segmented);
+			tp1.append("		Segmented voxels that are infinite after preprocessing:	" + inf + " of " + segmented
+					+ " (" + df3.format(infPct) + "%)");
+			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c]
+				+ ": " + inf + " of " + segmented + " segmented voxels (" + df0.format(infPct) + " %) are infinite after"
+				+ " preprocessing (e.g. Divide by Background, where the blurred background is 0: around dim pixels or dim"
+				+ " objects in an empty area). They pass every finite threshold whatever their intensity, so check these"
+				+ " parts of the mask, or use Subtract Background instead.", ProgressReporter.NOTIFICATION);
+		}
+		
 		/*	The channel had nothing in it to begin with. Reported separately from the "kept every non-zero voxel"
 		 *	warning because the cause and the fix are different: this is a wrong channel number or an
 		 *	empty acquisition. */
 		if(origNonZero == 0){
 			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ": channel " + channelIDs [c]
-				+ " of the input is entirely zero, so the segmented output is empty too."
-				+ " Check that the channel number is right.", ProgressReporter.NOTIFICATION);
+					+ " of the input has no voxel with a value other than 0, so the segmented output is empty too."
+					+ " Check that the channel number is right.", ProgressReporter.NOTIFICATION);
 			continue;
 		}
 
@@ -5148,6 +5185,17 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 				sg.grow(mask, seeds, es.minPieceSize, true);
 		int nLab = sg.renumber(r.labels);
 		labelsPerFrame [t] = r.labels;
+		// New in V0.2.1: labelled voxels that are +Infinity in the channel, for the note in reportMaskMetrics
+		if(infiniteVoxelCount != null && currentChannelIndex >= 0 && currentChannelIndex < infiniteVoxelCount.length){
+			for(int z = 0; z < D; z++){
+				ij.process.ImageProcessor plane = selectedImp.getStack().getProcessor(z+1);
+				for(int i = 0; i < W * H; i++){
+					if(r.labels [z * W * H + i] > 0 && plane.getf(i) == Float.POSITIVE_INFINITY) {
+						infiniteVoxelCount [currentChannelIndex] ++;
+					}
+				}
+			}
+		}
 		maxLabels = Math.max(maxLabels, nLab);
 
 		if(nFrames > 1)		tp1.append("	Frame " + (t+1));
@@ -5629,7 +5677,7 @@ private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress
 						/*	New V0.2.1: counted here so that the zero-intensity loss warning
 						 *	fires for CANNY 3D. */
 
-						countSegmentedVoxel(writeImp, x, y, indexWriteImp);
+						countSegmentedVoxel(writeImp, x, y, indexWriteImp, channelImp.getStack().getVoxel(x, y, indexChannelImp));
 						if(!keepIntensities){
 							writeImp.getStack().setVoxel(x, y, indexWriteImp, maxValue);
 						}
@@ -5694,7 +5742,7 @@ private void segmentUsingHysteresis(ImagePlus channelImp, ProgressReporter progr
 						/*	New V0.2.1: counted here so that the zero-intensity loss warning
 						 *	fires for HYSTERESIS. */
 
-						countSegmentedVoxel(writeImp, x, y, indexWriteImp);
+						countSegmentedVoxel(writeImp, x, y, indexWriteImp, channelImp.getStack().getVoxel(x, y, indexChannelImp));
 						if(!keepIntensities){
 							writeImp.getStack().setVoxel(x, y, indexWriteImp, maxValue);
 						}
@@ -5931,6 +5979,10 @@ private ImagePlus maximumProjection(ImagePlus imp, int startSlice, int endSlice)
  * 
  * If the method fails on the full histogram, the usual 256 bins are used and the user is notified.
  *
+ * Additionally, new in V0.2.1: a 32-bit slice with any voxel that is not a number (NaN) or infinite gets the threshold
+ * of ImageJ's stack histogram of that slice alone, which leaves those voxels out (see the code), and +Infinity if it has
+ * no voxel with a value. Every other slice keeps the call of ImageJ's Threshold dialog.
+ *
  * @param imp		the channel
  * @param s			the slice, 1 <= s <= stack size
  * @param chosenAlg	an ImageJ auto-threshold method, e.g. "Otsu"
@@ -5940,6 +5992,35 @@ private double getSingleSliceImageThreshold (ImagePlus imp, int s, String chosen
 	//calculate thresholds	
 	imp.setSlice(s);
 	imp.getProcessor().setSliceNumber(s);
+	
+	if(imp.getBitDepth() == 32){
+		/*	New in V0.2.1: NaN and infinite voxels (e.g. 0 / 0 and x / 0 after Divide by Background) left out. The call
+		 *	below, the one of ImageJ's Threshold dialog, converted a 32-bit slice to 8 bits between its minimum and maximum:
+		 *	a NaN voxel becomes 0 there, so it counts as the lowest intensity (e.g. Li 0.022 instead of 0.201 on a slice
+		 *	with 3 % NaN), and an infinite voxel makes the range infinite, so the threshold is -Infinity or not a number
+		 *	(Otsu -Infinity; Li, Triangle and Default NaN; ImageJ 1.54p; private test). The stack histogram (StackStatistics)
+		 *	leaves both out, so such a slice takes the threshold of the stack histogram of this slice alone, with the same
+		 *	rule for the bin. The macro command setAutoThreshold("<method> dark stack") on the slice alone gives the same;
+		 *	the Threshold dialog offers "Stack histogram" only for images of more than one plane. */
+		float [] pixels = (float []) imp.getProcessor().getPixels();
+		int withValue = 0;
+		for(int i = 0; i < pixels.length; i++) {
+			if(Float.isFinite(pixels [i])) {
+				withValue++;
+			}
+		}
+		if(withValue < pixels.length){
+			if(withValue == 0) {
+				return Double.POSITIVE_INFINITY;	// no voxel with a value: nothing passes, as in a slice without signal
+			}
+			ImagePlus slice = new ImagePlus("slice", imp.getProcessor().duplicate());
+			IJ.setAutoThreshold(slice, chosenAlg + " dark stack");
+			double threshold = slice.getProcessor().getMinThreshold();
+			slice.close();
+			return threshold;
+		}
+	}
+	
 	if(useFull16BitHistogram(imp) && full16BitWorks(imp, chosenAlg, s, false)){
 		/*	New in V0.2.1: with the 16-bit histogram option, a 16-bit slice is thresholded on all 65536 bins. Intermodes and
 		 *	Minimum smooth the histogram until it has two maxima and give up after 10000 passes, which a sparse 65536-bin
@@ -5959,9 +6040,7 @@ private double getSingleSliceImageThreshold (ImagePlus imp, int s, String chosen
 	}
 	//Before V0.0.2: IJ.setAutoThreshold(imp, (chosenAlg + " dark"));
 	//V0.0.2 to V0.2.0: imp.getProcessor().setAutoThreshold(Method.valueOf(Method.class, chosenAlg), true);
-	imp.getProcessor().setSliceNumber(s);
-
-	
+	imp.getProcessor().setSliceNumber(s);	
 	return imp.getProcessor().getMinThreshold();
 }
 
@@ -6096,11 +6175,14 @@ private void segmentImage(ImagePlus imp, double threshold, int z, ImagePlus impT
 	for(int x = 0; x < imp.getWidth(); x++){
 		for(int y = 0; y < imp.getHeight(); y++){
 			double pxintensity = impTemp.getStack().getVoxel(x,y,zTemp);
-			// New in V0.2.1: +Infinity (a part without signal, flatParts) removes NaN voxels too: NaN < threshold is false
-			if(pxintensity < threshold || threshold == Double.POSITIVE_INFINITY || staysBackground(pxintensity)){
+			/*	Changed V0.2.1: a voxel is kept only if it is at or above the threshold, so a voxel that is not a number (NaN)
+			 *	stays background in every style. Before, a voxel was removed only if below the threshold, which NaN never
+			 *	is, so NaN passed every threshold, and a binary output set it to the maximum. +Infinity (a part without
+			 *	signal, flatParts) removes every voxel, an infinite one too. */
+			if(!(pxintensity >= threshold) || threshold == Double.POSITIVE_INFINITY || staysBackground(pxintensity)){
 				imp.getStack().setVoxel( x, y, z, 0.0);
 			}else{
-				countSegmentedVoxel(imp, x, y, z);		// zero-intensity loss warning
+				countSegmentedVoxel(imp, x, y, z, pxintensity);		// zero-intensity loss warning, infinite voxels
 				if(keepIntensities == false){
 					imp.getStack().setVoxel( x, y, z, maxValue);
 				}
@@ -6130,11 +6212,19 @@ private boolean staysBackground(ImagePlus preprocessed, int x, int y, int index)
  *
  *	Only meaningful with "keep intensities": the binary styles write the channel maximum, so no mask
  *	voxel is lost and the count would always be 0. Reported by reportMaskMetrics.
+ *
+ *	Also counts whether the voxel was +Infinity after preprocessing, for the note on infinite voxels in
+ *	reportMaskMetrics.
+ *
+ *	@param preprocessed	the voxel's value after preprocessing
  */
-private void countSegmentedVoxel(ImagePlus imp, int x, int y, int z){
+private void countSegmentedVoxel(ImagePlus imp, int x, int y, int z, double preprocessed){
 	if(currentChannelIndex < 0 || maskVoxelCount == null
 			|| currentChannelIndex >= maskVoxelCount.length)	return;
 	maskVoxelCount [currentChannelIndex] ++;
+	if(preprocessed == Double.POSITIVE_INFINITY) {
+		infiniteVoxelCount [currentChannelIndex] ++;
+	}
 	if(keepIntensities && imp.getStack().getVoxel(x, y, z) == 0.0){
 		zeroIntensityVoxelCount [currentChannelIndex] ++;
 	}

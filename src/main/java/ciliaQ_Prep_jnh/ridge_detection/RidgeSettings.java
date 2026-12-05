@@ -310,9 +310,9 @@ public class RidgeSettings implements Cloneable {
 	public String rejectionReason(double madOfChannel) {
 		String s = settingsRejectionReason();
 		if (s != null) return s;
-		if (Double.isNaN(upperThreshold))	// the signal range is not a number (e.g. voxels that are not a number)
+		if (Double.isNaN(upperThreshold))	// the signal range is not a number (e.g. voxels that are not a number or infinite)
 			return "ridge detection: no threshold can be derived, since the channel's signal range is not a number "
-					+ "(e.g. voxels that are not a number after the preprocessing). Check the channel and its "
+					+ "(e.g. voxels that are not a number or infinite after the preprocessing). Check the channel and its "
 					+ "preprocessing, or set the thresholds by hand ('Show advanced settings'; in a macro "
 					+ "c<n>-ridge-sigma=, c<n>-ridge-upper= and c<n>-ridge-lower= together, c<n>-exp-ridge-... for ridge seeds)";
 		if (!(upperThreshold > 0.0))	// the signal range (99.9th percentile - median; dark lines: median - 0.1st percentile) is 0; the sensitivity only scales it
