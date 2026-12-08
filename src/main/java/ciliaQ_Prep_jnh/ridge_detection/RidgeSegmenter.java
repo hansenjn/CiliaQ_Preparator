@@ -768,8 +768,8 @@ public class RidgeSegmenter {
 	 * scaling would destroy label values and alter intensity channels. Copying voxel by voxel is exact
 	 * for 8 -> 16 and for 8/16 -> 32 (integers up to 2^24 are exact in float32).
 	 *
-	 * @return a new ImagePlus with the same dimensions, calibration and values; or the input unchanged
-	 *         if it is already deep enough.
+	 * @return a new ImagePlus with the same dimensions, calibration, "Info" metadata and values;
+	 * 			or the input unchanged if it is already deep enough.
 	 */
 	public static ImagePlus promoteKeepingValues(ImagePlus imp, int targetBitDepth) {
 		if (imp.getBitDepth() >= targetBitDepth) {
@@ -793,6 +793,7 @@ public class RidgeSegmenter {
 		}
 		ImagePlus out = new ImagePlus(imp.getTitle(), dst);
 		out.setCalibration(imp.getCalibration());
+		out.setProperty("Info", imp.getProperty("Info"));	// the input's metadata (Image > Show Info), as without a promotion
 		out.setDimensions(nC, nZ, nT);
 		if (nC > 1) out.setOpenAsHyperStack(true);	// a multi-channel stack must be a hyperstack
 
@@ -810,6 +811,7 @@ public class RidgeSegmenter {
 				if (l != null) co.setChannelLut(l, c);
 			}
 			co.setCalibration(imp.getCalibration());
+			co.setProperty("Info", imp.getProperty("Info"));
 			return co;
 		}
 		return out;

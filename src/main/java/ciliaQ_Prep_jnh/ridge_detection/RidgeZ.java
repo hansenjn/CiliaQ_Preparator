@@ -732,7 +732,8 @@ public final class RidgeZ {
 					st[0][q] = p[0];
 					st[1][q] = p[1];
 					st[2][q] = p[3];
-					st[3][q] = k + q;
+					st[3][q] = Float.intBitsToFloat(k + q);	
+						// the index of the point in P, as bits: a float holds integers exactly only up to 2^24; the rules only copy this row (read: floatToRawIntBits)
 				}
 				sLSZ.get(z).add(st);
 				k = k1 + 1;
@@ -752,13 +753,13 @@ public final class RidgeZ {
 			Set<Integer> present = new HashSet<>();
 			for (float[][] L : outL)
 				for (float f : L[3])
-					present.add((int) f);
+					present.add(Float.floatToRawIntBits(f));
 			for (float[][] L : outL) {
-				int last = (int) L[3][L[3].length - 1];
+				int last = Float.floatToRawIntBits(L[3][L[3].length - 1]);
 				if (present.contains(last + 1) && P.get(last)[6] == P.get(last + 1)[6]) {
 					boolean starts = false;
 					for (float[][] M : outL)
-						if ((int) M[3][0] == last + 1)
+						if (Float.floatToRawIntBits(M[3][0]) == last + 1)
 							starts = true;
 					if (starts)
 						cutAfter.add(last);
@@ -771,9 +772,9 @@ public final class RidgeZ {
 				float[] ra = sLSZ.get(z).get(dp[0])[3], rb = sLSZ.get(z).get(dp[1])[3];
 				int[] ia = new int[ra.length], ib = new int[rb.length];
 				for (int q = 0; q < ra.length; q++)
-					ia[q] = (int) ra[q];
+					ia[q] = Float.floatToRawIntBits(ra[q]);
 				for (int q = 0; q < rb.length; q++)
-					ib[q] = (int) rb[q];
+					ib[q] = Float.floatToRawIntBits(rb[q]);
 				lateAp.add(new int[][] { ia, ib, { dp[2] } });
 			}
 		if (twoDLines) {
@@ -801,7 +802,7 @@ public final class RidgeZ {
 							st[0][q] = p[0];
 							st[1][q] = p[1];
 							st[2][q] = p[3];
-							st[3][q] = sq[k + q];
+							st[3][q] = Float.intBitsToFloat(sq[k + q]);
 						}
 						in.add(st);
 						k = k1 + 1;
@@ -812,9 +813,9 @@ public final class RidgeZ {
 				for (int[] dp : ap) {
 					Set<Integer> sa = new java.util.LinkedHashSet<>(), sb = new java.util.LinkedHashSet<>();
 					for (float f : outL.get(dp[0])[3])
-						sa.add((int) f);
+						sa.add(Float.floatToRawIntBits(f));
 					for (float f : outL.get(dp[1])[3])
-						sb.add((int) f);
+						sb.add(Float.floatToRawIntBits(f));
 					Set<Integer> both = new HashSet<>(sa);
 					both.retainAll(sb);
 					sa.removeAll(both);

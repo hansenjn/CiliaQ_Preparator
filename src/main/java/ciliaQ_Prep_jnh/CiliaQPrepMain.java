@@ -8,12 +8,12 @@ package ciliaQ_Prep_jnh;
 * 
 * This program is distributed in the hope that it will be useful,
 * but WITHOUT ANY WARRANTY; without even the implied warranty of
-* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 * GNU General Public License for more details.
 * 
 * Copyright (C) Jan Niklas Hansen
 * Date: September 29, 2019 (This Version: December 5, 2026)
-*   
+* 
 * For any questions please feel free to contact me (jan.hansen@uni-bonn.de).
 * =============================================================================== */
 
@@ -1430,6 +1430,7 @@ public void run(String arg) {
 		   				imp.getNChannels()+addC,
 		   				imp.getNSlices(), imp.getNFrames(), procImp.getBitDepth());
 		   		tempImp.setCalibration(imp.getCalibration());
+		   		tempImp.setProperty("Info", imp.getProperty("Info"));	// Added V0.2.1: the input's metadata (Image > Show Info)
 		   		tempImp.setDisplayMode(IJ.COMPOSITE);
 		   		
 		   		int indexOld, indexNew;
@@ -3570,7 +3571,7 @@ private boolean validateAgainstImage(ImagePlus imp, int task){
 				ProgressReporter.NOTIFICATION);
 		}else if(imp.getNSlices() > 1 && chosenStackMethods [c].equals(STACK_PER_SLICE)
 				&& (chosenAlgorithms [c].equals("HYSTERESIS threshold")
-					|| chosenAlgorithms [c].equals(EXPANSION_SEEDS))){
+						|| chosenAlgorithms [c].equals(EXPANSION_SEEDS)) && hasAutoThreshold(c)){
 			/*	A per-slice threshold cannot apply to these two. Both grow objects THROUGH z -
 			 *	hysteresis via the 3D Hysteresis Thresholding plugin, expansion via 26-connected
 			 *	growth - so they need one threshold pair for the whole stack. A different threshold
@@ -3586,19 +3587,9 @@ private boolean validateAgainstImage(ImagePlus imp, int task){
 			/*	The other choices threshold the slice itself, as ImageJ's Threshold dialog does. The stack histogram
 			 *	(getHistogramThreshold) has bins of its own, so its automatic thresholds can lie a few bins away. Hysteresis and
 			 *	expansion use it for per slice too (stackMethodForStackWideMethod). */
-			boolean stackHistogram = usesAutoThresholds(chosenAlgorithms [c]) && (chosenStackMethods [c].equals(STACK_POOLED)
+			boolean stackHistogram = hasAutoThreshold(c) && (chosenStackMethods [c].equals(STACK_POOLED)
 					|| (chosenStackMethods [c].equals(STACK_PER_SLICE) && (chosenAlgorithms [c].equals("HYSTERESIS threshold")
 						|| chosenAlgorithms [c].equals(EXPANSION_SEEDS))));
-			if(chosenAlgorithms [c].equals("HYSTERESIS threshold")
-					&& chosenLowAlg [c].equals(hystAlgorithms [0]) && chosenHighAlg [c].equals(hystAlgorithms [0])){
-				stackHistogram = false;	// both thresholds custom: none is automatic
-			}
-			if(chosenAlgorithms [c].equals(EXPANSION_SEEDS) && expansionSettings [c] != null
-					&& expansionSettings [c].customValueForLowThreshold()
-					&& !(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_HIGH.equals(expansionSettings [c].seedSource)
-						&& !expansionSettings [c].customValueForSeedThreshold())){
-				stackHistogram = false;	// a custom extent, and no automatic seed threshold: none is automatic
-			}
 			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] 
 					+ (stackHistogram ? ": the image is a single slice. With stack handling method '" + chosenStackMethods [c] + "', automatic"
 							+ " thresholds are computed differently than with the other stack handling methods, also on a single slice,"
@@ -5601,8 +5592,9 @@ private static double stackMaximum(ImagePlus imp){
  */
 private static String nonFiniteMessage(ImagePlus imp, String why){
 	return CiliaQPrepStatistics.countNonFinite(imp) + " voxels are not a number or infinite after preprocessing (e.g. 0/0 or x/0 after Divide by"
-			+ " Background, where the background is 0). " + why + ". Divide by Background is not compatible with this method"
-			+ " on such images: try other preprocessing, e.g. Subtract Background.";
+			+ " Background, where the background is 0). " + why + ". If the input image (32-bit) has them already, you can try to remove them"
+			+ " before processing in CiliaQ Preparator (FIJI: Process > Noise > Remove NaNs...). If they come from Divide by Background processing,"
+			+ " try other preprocessing, e.g. Subtract Background.";
 }
 
 /**
@@ -6640,6 +6632,24 @@ static boolean usesAutoThresholds(String alg){
 	return !("CUSTOM threshold".equals(alg) || "CANNY 3D".equals(alg) || RIDGE_DETECTION.equals(alg)
 			|| SPOT_DETECTION.equals(alg) || ciliaQ_Prep_jnh.local_threshold.PhansalkarSettings.NAME.equals(alg)
 			|| ciliaQ_Prep_jnh.fraction_threshold.FractionSettings.isFractionMethod(alg));
+}
+
+/**
+ * As usesAutoThresholds, with the settings of channel c: false also for HYSTERESIS with both thresholds custom and for
+ * EXPANSION with a custom extent and no automatic seed threshold (spot or ridge seeds, or a custom seed threshold).
+ * The stack handling then changes nothing, so the notes on it say so or stay away.
+ * @param c	the channel index (0-based, as chosenAlgorithms)
+ */
+private boolean hasAutoThreshold(int c){
+	if(chosenAlgorithms [c].equals("HYSTERESIS threshold")){
+		return !(chosenLowAlg [c].equals(hystAlgorithms [0]) && chosenHighAlg [c].equals(hystAlgorithms [0]));
+	}
+	if(chosenAlgorithms [c].equals(EXPANSION_SEEDS) && expansionSettings [c] != null){
+		ciliaQ_Prep_jnh.expansion.ExpansionSettings es = expansionSettings [c];
+		return !es.customValueForLowThreshold()
+				|| (ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_HIGH.equals(es.seedSource) && !es.customValueForSeedThreshold());
+	}
+	return usesAutoThresholds(chosenAlgorithms [c]);
 }
 
 private void segmentImage(ImagePlus imp, double threshold, int z, ImagePlus impTemp, int zTemp){
