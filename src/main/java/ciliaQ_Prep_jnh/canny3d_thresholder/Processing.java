@@ -13,18 +13,20 @@ public class Processing {
 	 * This code was retrieved from https://github.com/sRassmann/canny3d-thresholder, version v0.1.0; Code was adapted by 
 	 * @author Jan N. Hansen
 	 * to fit into the CiliaQ_Preparator.
-	 * Last modification: December 7, 2026.
+	 * Last modification: December 8, 2026.
 	 * 
 	 * Wraps the logic and real processing of the generated plugin.
 	 * 
 	 * @param pS ProcessSettings of the task
 	 * @param pD Reference to ProgressDialog
+	 * @param appliedThresholdValues receives { low, high }, the thresholds applied, for the report (may be null)
 	 * @return
 	 */
 
-	public static ImagePlus doProcessing(ImagePlus thrChannel, ProcessSettings pS, ciliaQ_Prep_jnh.ProgressReporter pD) {
-		// New in V0.2.1: in three parts, so that the thresholds can come from the edges of several time steps
-		// (CiliaQPrepMain.segmentUsingCanny3D); one time step gives the same result as before.
+	public static ImagePlus doProcessing(ImagePlus thrChannel, ProcessSettings pS, ciliaQ_Prep_jnh.ProgressReporter pD,
+			double [] appliedThresholdValues) {
+		// New in V0.2.1: function was separated into three functions, so that the thresholds can come from the edges
+		// of several time steps (CiliaQPrepMain.segmentUsingCanny3D); one time step gives the same result as before.
 		ImagePlus edges = edges(thrChannel, pS, pD);
 		double [] thr;
 		try{
@@ -33,6 +35,10 @@ public class Processing {
 			edges.changes = false;
 			edges.close();
 			throw e;
+		}
+		if(appliedThresholdValues != null){
+			appliedThresholdValues [0] = thr [0];
+			appliedThresholdValues [1] = thr [1];
 		}
 		return binarize(edges, thr [0], thr [1], pD);
 	}

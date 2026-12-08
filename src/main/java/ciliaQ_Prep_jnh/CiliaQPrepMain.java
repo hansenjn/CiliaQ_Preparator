@@ -270,6 +270,7 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 			+ "  - RIDGE DETECTION (filaments, e.g. cilia): one label per filament, touching filaments stay apart\n"
 			+ "  - SPOT DETECTION (dots, e.g. basal bodies), with a minimum spot contrast and range of accepted width\n"
 			+ "  - EXPANSION from seeds (e.g., RIDGEs / SPOTs): touching objects as labels\n"
+			+ "  - FRACTION of the intensity range to automatically determine an intensity threshold for segmentation\n"
 			+ "  - PHANSALKAR local threshold and LOCAL FRACTION of the intensity range\n"
 			+ "\n"
 			+ "New options:\n"
@@ -1029,10 +1030,12 @@ public void run(String arg) {
 						progress.notifyMessage("Task " + (task + 1) + "/" + tasks + ", channel " + channelIDs[c]
 								+ ": every voxel has the same value after preprocessing (no signal) - the channel was not segmented,"
 								+ " its segmented channel is empty.", ProgressReporter.NOTIFICATION);
+						// the header of the method's own path (importSettings stops at it); CANNY 3D writes "Threshold(s)" too
 						tp1.append((RIDGE_DETECTION.equals(chosenAlgorithms[c]) ? "Ridge detection"
 								: SPOT_DETECTION.equals(chosenAlgorithms[c]) ? "Spot detection"
 										: EXPANSION_SEEDS.equals(chosenAlgorithms[c]) ? "Expansion from seeds"
-												: "Threshold(s)")
+												: "HYSTERESIS threshold".equals(chosenAlgorithms[c]) ? "Hysteresis threshold(s)"
+														: "Threshold(s)")
 								+ " for channel " + channelIDs[c]);
 						tp1.append("	Not segmented	every voxel has the same value after preprocessing (no signal)");
 						notSegmented [c] = true;
@@ -1044,6 +1047,7 @@ public void run(String arg) {
 		   			
 		   			if(chosenAlgorithms [c].equals("CANNY 3D")){
 		   				progress.updateBarText("Segment channel " + channelIDs [c] + " with CANNY 3D ...");
+		   				tp1.append("Threshold(s) for channel " + channelIDs [c]);
 		   				if(CiliaQPrepStatistics.countNonFinite(tempImp) > 0){
 		   					// New in V0.2.1: see nonFiniteMessage
 		   					progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] + ": "
@@ -1060,7 +1064,7 @@ public void run(String arg) {
 		   				}
 		   				
 		   				try {
-		   					segmentUsingCanny3D(tempImp, progress, cannySettings [c], procImp, channelIDs [c], separateTimesteps [c]); 				   				
+		   					segmentUsingCanny3D(tempImp, progress, cannySettings [c], procImp, channelIDs [c], separateTimesteps [c], tp1); 				   				
 			   			}catch(Exception e) {
 			   				rethrowIfRunEnds(e);	// a cancelled macro ends the run, as in the catch after the task loop
 			   				progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] 
@@ -1626,6 +1630,11 @@ public void run(String arg) {
 		   	}else{
 				/*	New in V0.2.1: Mark the segmented channels in the slice label*/
 				markSegmentedChannels(procImp, imp);
+				// New in V0.2.1: the channels, as with copies (without copies, every channel keeps its number)
+				tp1.append("Channels in output image:");
+				for(int c = 0; c < procImp.getNChannels(); c++){
+					tp1.append("Channel " + (c+1) + ":	" + "previous channel " + (c+1) + (segmentationMark(c+1) != null ? " (segmented)" : ""));
+				}
 				if(!IJ.saveAsTiff(procImp, filePrefix + ".tif")){
 					// New in V0.2.1: no report without its image (see the catch after the task loop)
 					throw new java.io.IOException("the output image could not be saved as " + filePrefix + ".tif");
@@ -1832,18 +1841,29 @@ private String cannyChannelList(){
 }
 
 /**
- * Settings from a file of a version before V0.2.1. This version computes some results differently, e.g. the thresholds
- * per slice, of a projection and of 2D images: this version determines them as ImageJ's Threshold dialog does; earlier
- * versions determined them one histogram bin lower when run with ImageJ 1.54g (October 2023) or later (for 16- and
- * 32-bit images a bin can span many intensities). So the results can differ from those the file's version gave; only
- * that version, with the ImageJ version the results were made with, reproduces them exactly (files of V0.2.0 or later
- * record it). The note goes to the Log; in GUI mode, a dialog also says so and asks whether to go on. Either way every
- * image's report repeats it (olderVersionNote, in its "Notes and errors"). For CANNY 3D channels, the note also says that
- * "every time step independently" was switched on (askMissingTimeStepSetting).
+ * @return the CANNY 3D channels with a threshold of type "Custom Value", as cannyChannelList, or null if there is none.
+ * */
+private String cannyCustomChannelList(){
+	String s = null;
+	int n = 0;
+	for(int c = 0; c < chosenAlgorithms.length; c++){
+		if(chosenAlgorithms [c].equals("CANNY 3D") && cannySettings [c] != null
+				&& (cannySettings [c].customValueForLowThreshold() || cannySettings [c].customValueForHighThreshold())){
+			s = (s == null ? "" : s + ", ") + channelIDs [c];
+			n++;
+		}
+	}
+	return s == null ? null : (n > 1 ? "channels " : "channel ") + s;
+}
+
+/**
+ * Warn about settings loading from a file of a version before V0.2.1
+ * and the differences in how they processed images compared to this
+ * version.
  * 
  * New in V0.2.1
  *
- * @param version	the file's "Plug-in version", e.g. "V0.2.0"
+ * @param version the file's "Plug-in version", e.g. "V0.2.0"
  * @return false if the dialog was cancelled
  */
 private boolean warnOlderVersion(String version){
@@ -1858,11 +1878,19 @@ private boolean warnOlderVersion(String version){
 			+ " intensities). So the results can differ from those of " + version + ". To reproduce those exactly, use "
 			+ version + " with the ImageJ version they were made with (files of V0.2.0 or later record it). Do not merge"
 			+ " these results with results of earlier versions.";
+	
 	String canny = cannyChannelList();
 	if(canny != null){
 		olderVersionNote += " CANNY 3D (" + canny + "): 'threshold every time step independently' was switched on,"
 				+ " since earlier versions thresholded every time step independently with CANNY 3D.";
 	}
+	
+	String cannyCustom = cannyCustomChannelList();
+	if(cannyCustom != null){
+		olderVersionNote += " CANNY 3D (" + cannyCustom + "): earlier versions did not apply thresholds of type 'Custom Value'"
+				+ " (V0.2.0 kept the whole channel); V" + PLUGIN_VERSION + " applies them, so the segmentation can differ completely.";
+	}
+	
 	IJ.log(PLUGIN_NAME + ": NOTE - " + olderVersionNote);
 
 	if(IJ.macroRunning() || GraphicsEnvironment.isHeadless()){
@@ -1880,6 +1908,9 @@ private boolean warnOlderVersion(String version){
 			+ "\nthe results were made with, reproduces them exactly (files of V0.2.0 or later record it)."
 			+ (canny == null ? "" : "\n\nCANNY 3D (" + canny + "): 'threshold every time step independently' was switched on,"
 					+ "\nsince earlier versions thresholded every time step independently with CANNY 3D.")
+			+ (cannyCustom == null ? "" : "\n\nCANNY 3D (" + cannyCustom + "): earlier versions did not apply thresholds of type"
+					+ "\n'Custom Value' (V0.2.0 kept the whole channel); V" + PLUGIN_VERSION + " applies them, so the segmentation"
+					+ "\ncan differ completely.")
 			+ "\n\nYou can go on, but do not merge these results with results of earlier versions.", INSTRUCTIONS_FONT);
 	gd.setOKLabel("Go on");
 	gd.showDialog();
@@ -3057,7 +3088,7 @@ private boolean enterSettings() {
 
 	// New in V0.2.1
 	gd.setInsets(5,0,0);
-	gd.addCheckbox("Automatic threshold from the full 16-bit histogram (advanced, not used by CANNY)", histogram16bit [0]);
+	gd.addCheckbox("Automatic threshold from the full 16-bit histogram (advanced, automatic thresholds only)", histogram16bit [0]);
 	gd.setInsets(0,0,0);
 	gd.addMessage("(16-bit images, automatic methods only. Slow: Huang (about a minute per plane), Intermodes, Minimum)", INSTRUCTIONS_FONT);
 	
@@ -3156,7 +3187,7 @@ private boolean enterSettings() {
 		gd2.setInsets(0,0,0);	gd2.addCheckbox("Threshold every time step independently", separateTimesteps [0]);
 		
 		gd2.setInsets(5,0,0);
-		gd2.addCheckbox("Automatic threshold from the full 16-bit histogram (advanced, not used by CANNY)", histogram16bit [0]);
+		gd2.addCheckbox("Automatic threshold from the full 16-bit histogram (advanced, automatic thresholds only)", histogram16bit [0]);
 		gd2.setInsets(0,0,0);
 		gd2.addMessage("(16-bit images, automatic methods only. Slow: Huang (about a minute per plane), Intermodes, Minimum)", INSTRUCTIONS_FONT);
 		
@@ -3213,7 +3244,8 @@ private void refuse(String brief, String detail){
 }
 
 /** Changed V0.2.1: a setting that is probably not intended - collected and shown with the others (showCheckResults)
- *	rather than as a pop-up of its own. <brief> is the line shown in the dialog, <detail> the explanation for the Log. */
+ *	rather than as a pop-up of its own. <brief> is the line shown in the dialog, <detail> the explanation for the Log.
+ *	Every image's report repeats <brief> as a WARNING (appendNotes). */
 private void warn(String brief, String detail){
 	checkWarnings.add(brief);
 	IJ.log(PLUGIN_NAME + " WARNING: " + brief + (detail == null ? "" : "\n" + detail));
@@ -3321,16 +3353,22 @@ private boolean validateSettings(){
 			refuse("Channel " + channelIDs [c] + ": the Gaussian blur radius must be > 0.", null);
 		}
 
-		/*	Divide-by-background computes value / blurredValue in 32-bit. Where the blurred background is ~0 the
-		 *	result is Inf or NaN. Changed V0.2.1: the text said "nothing will be detected" - in fact +Infinity voxels
-		 *	PASS every finite threshold, so the mask fills the background there. NaN voxels (0 / 0) pass none (segmentImage). */
-		if(divideBackground [c]){
+		/*	Alerting about consequences from divide-by-background computing value / blurredValue in 32-bit.
+ 		 * 	Where the blurred background is ~0 the result is Inf or NaN, which can impact results (see warning).
+		 */
+		if(divideBackground [c] && RIDGE_DETECTION.equals(chosenAlgorithms [c]) && ridgeSettings [c] != null && !ridgeSettings [c].darkLine){
+			warn("Channel " + channelIDs [c] + ": with 'Divide by Background', no lines are found where the background is (close to) zero.",
+				"It divides by a blurred copy of the image. Where the background of this channel is (close to) zero"
+				+ "\n(e.g., in a channel that was already background-subtracted) the result is infinite or"
+				+ "\nundefined. Ridge detection reads such voxels as 0, i.e. as background, so it finds no lines there."
+				+ "\nPrefer 'Subtract Background' over 'Divide by Background' for such images.");
+		}else if(divideBackground [c]){
 			warn("Channel " + channelIDs [c] + ": 'Divide by Background' fills the mask where the background is (close to) zero.",
 				"It divides by a blurred copy of the image. Where the background of this channel is (close to) zero "
 				+ "\n(e.g., in a channel that was already background-subtracted) the result is infinite or"
 				+ "\nundefined, and infinite voxels pass every threshold, so the background becomes foreground there."
-				+ "\nPrefer 'Subtract Background' for such images."
-				+ divideNote(c)); // New in V0.2.1: divideNote
+				+ "\nPrefer 'Subtract Background' over 'Divide by Background' for such images."
+				+ divideNote(c));
 		}
 
 		// Two blurs in a row is legal but rarely intended.
@@ -3471,8 +3509,9 @@ private boolean validateSettings(){
  * or infinite mean for the method and the segmentation style of channel c:
  * 	- FRACTION, PHANSALKAR, spot detection (also as spot seeds), Canny 3D and ridge detection of dark lines (also as ridge
  * 	  seeds) cannot work with them, so an image that has them is not processed (nonFiniteMessage);
- * 	- for the other methods it adds nothing: voxels that are not a number pass no threshold (segmentImage) and 
+ * 	- For the other methods, no warning is required: voxels that are not a number pass no threshold (segmentImage) and 
  *    infinite voxels pass every threshold.
+ * 	- Ridge detection of bright lines has a warning of its own, without this note (validateSettings).
  */
 private String divideNote(int c){
 	String alg = chosenAlgorithms [c];
@@ -3543,10 +3582,28 @@ private boolean validateAgainstImage(ImagePlus imp, int task){
 				+ " The pooled-histogram threshold is used for this channel instead.",
 				ProgressReporter.NOTIFICATION);
 		}else if(usesStackChoice && imp.getNSlices() == 1 && (imp.getNFrames() == 1 || separateTimesteps [c])
-				&& !chosenStackMethods [c].equals(STACK_NO_STACK)){	// one slice, and one frame or frames thresholded separately: every stack handling is the same
+				&& !chosenStackMethods [c].equals(STACK_NO_STACK)){
+			/*	The other choices threshold the slice itself, as ImageJ's Threshold dialog does. The stack histogram
+			 *	(getHistogramThreshold) has bins of its own, so its automatic thresholds can lie a few bins away. Hysteresis and
+			 *	expansion use it for per slice too (stackMethodForStackWideMethod). */
+			boolean stackHistogram = usesAutoThresholds(chosenAlgorithms [c]) && (chosenStackMethods [c].equals(STACK_POOLED)
+					|| (chosenStackMethods [c].equals(STACK_PER_SLICE) && (chosenAlgorithms [c].equals("HYSTERESIS threshold")
+						|| chosenAlgorithms [c].equals(EXPANSION_SEEDS))));
+			if(chosenAlgorithms [c].equals("HYSTERESIS threshold")
+					&& chosenLowAlg [c].equals(hystAlgorithms [0]) && chosenHighAlg [c].equals(hystAlgorithms [0])){
+				stackHistogram = false;	// both thresholds custom: none is automatic
+			}
+			if(chosenAlgorithms [c].equals(EXPANSION_SEEDS) && expansionSettings [c] != null
+					&& expansionSettings [c].customValueForLowThreshold()
+					&& !(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_HIGH.equals(expansionSettings [c].seedSource)
+						&& !expansionSettings [c].customValueForSeedThreshold())){
+				stackHistogram = false;	// a custom extent, and no automatic seed threshold: none is automatic
+			}
 			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] 
-				+ ": the image is a single slice, so"
-				+ " stack handling '" + chosenStackMethods [c] + "' has no effect.",
+					+ (stackHistogram ? ": the image is a single slice. With stack handling method '" + chosenStackMethods [c] + "', automatic"
+							+ " thresholds are computed differently than with the other stack handling methods, also on a single slice,"
+							+ " and can lie a few histogram bins away."
+				: ": the image is a single slice, so stack handling '" + chosenStackMethods [c] + "' has no effect."),
 				ProgressReporter.NOTIFICATION);
 		}
 		
@@ -4251,13 +4308,18 @@ ImagePlus blurGaussian(ImagePlus imp, double radius) {
 
 /**
  * New V0.2.1: writes the ERROR and NOTE messages of this image (ProgressReporter.getNotes) as the last section of its
- * report, after every section importSettings reads channel settings from.
+ * report, after every section importSettings reads channel settings from. The warnings of the settings check before the
+ * run (validateSettings, warn) come first, as WARNING, in every image's report.
  */
 private void appendNotes(TextCollector tp, int task){
-	java.util.List<String> notes = progress.getNotes(task);
+	java.util.List<String> notes = new java.util.ArrayList<String>();
+	for(int i = 0; i < checkWarnings.size(); i++) {
+		notes.add("WARNING	" + checkWarnings.get(i));
+	}
+	notes.addAll(progress.getNotes(task));
 	if(notes.isEmpty())	return;
 	tp.append("");
-	tp.append("Notes and errors for this image (as shown in the progress window)");
+	tp.append("Warnings, notes and errors for this image");
 	for(int i = 0; i < notes.size(); i++){
 		String note = notes.get(i);
 		int tab = note.indexOf("	");
@@ -4333,10 +4395,11 @@ private String segmentationMark(int channel){
  * channel copies added). Every plane of such a channel, in all slices and all frames, gets a slice label made of:
  * 	- the mark of its channel (segmentationMark), and
  * 	- the input image's slice label for that plane, or "Channel c Ss/n Tt/n" if the input has none.
+ * The planes of the other channels keep the input image's slice label, or get "Channel c Ss/n Tt/n" if the input has none.
  * Since the output with channel copies is labelled the same way, every saved image tells its segmented channels apart
  * from its raw ones, whichever output option was chosen. When you scroll through a saved _CQP.tif in Fiji, for example,
  * the label above the image shows whether the channel on screen is a segmentation or the original intensities.
- * In v0.2.0, an image saved without copies carried no mark.
+ * In v0.2.0, an image saved without raw copies of the segmented channels carried no mark.
  *
  * New in V0.2.1
  * 
@@ -4346,7 +4409,6 @@ private String segmentationMark(int channel){
 private void markSegmentedChannels(ImagePlus outImp, ImagePlus imp){
 	for(int c = 0; c < outImp.getNChannels(); c++){
 		String mark = segmentationMark(c+1);
-		if(mark == null)	continue;
 		for(int s = 0; s < outImp.getNSlices(); s++){
 			for(int f = 0; f < outImp.getNFrames(); f++){
 				String label = null;
@@ -4360,9 +4422,8 @@ private void markSegmentedChannels(ImagePlus outImp, ImagePlus imp){
 					label = "Channel " + (c+1) + " S" + (s+1) + "/" + outImp.getNSlices()
 						+  " T" + (f+1) + "/" + outImp.getNFrames();
 				}
-				outImp.getStack().setSliceLabel(mark + label, outImp.getStackIndex(c+1, s+1, f+1));
-			}
-		}
+				outImp.getStack().setSliceLabel((mark == null ? "" : mark) + label, outImp.getStackIndex(c+1, s+1, f+1));
+			}		}
 	}
 }
 
@@ -5019,6 +5080,10 @@ private void segmentUsingSpotDetection(ImagePlus channelImp, ProgressReporter pr
 					+ df3.format(r.minIntensityUsed));
 			tp1.append("	Spots before z-consolidation (frame 1)	" + r.beforeZConsolidation);
 			tp1.append("	Spots after z-consolidation (frame 1)	" + r.spots.size());
+			if(channelImp.getNFrames() > 1)	tp1.append("	Time step #	Minimum spot intensity used	Spots before z-consolidation	Spots after z-consolidation");
+		}
+		if(channelImp.getNFrames() > 1){
+			tp1.append("	" + df0.format(t+1) + "	" + df3.format(r.minIntensityUsed) + "	" + r.beforeZConsolidation + "	" + r.spots.size());
 		}
 		selectedImp.changes = false;
 		selectedImp.close();
@@ -5190,6 +5255,7 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 	 * as every other method. Custom values bypass it, exactly as CUSTOM threshold does.
 	 */
 	int nFrames = channelImp.getNFrames();
+	double invMax = seedDark ? stackMaximum(origImp) : Double.NaN;	// dark-line ridge seeds: the maximum of the inversion (invertedCopy)
 	double [] lowThr;
 	if(es.customValueForLowThreshold()){
 		lowThr = new double [nFrames];
@@ -5201,7 +5267,7 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 		 *		- bright seeds keep the voxels at or above it, as CUSTOM threshold does;
 		 *		- the typed value itself is kept in both.
 		 */
-		Arrays.fill(lowThr, seedDark ? stackMaximum(origImp) - es.customLowThr : es.customLowThr);
+		Arrays.fill(lowThr, seedDark ? invMax - es.customLowThr : es.customLowThr);
 	}else{
 		lowThr = getThresholds(channelImp,
 				stackMethodForStackWideMethod(chosenStackMethods [channelArrayIndex]),
@@ -5410,9 +5476,11 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 		maxLabels = Math.max(maxLabels, nLab);
 
 		if(nFrames > 1)		tp1.append("	Frame " + (t+1));
-		tp1.append("		Threshold for the object extent	" + df3.format(low));
-		if(seedThr != null)
-			tp1.append("		Seed threshold	" + df3.format(seedThr [seedThr.length == 1 ? 0 : t]));
+		/*	Dark-line ridge seeds: the threshold of the inverted copy as the channel's value (maximum - threshold), the value
+		 *	that reproduces it as a custom value; the extent keeps the voxels at or below it. */
+		tp1.append("		Threshold for the object extent	" + (seedDark && Double.isFinite(low)
+				? df3.format(invMax - low) + "	(voxels at or below it are kept)" : df3.format(low)));
+		if(seedThr != null)			tp1.append("		Seed threshold	" + df3.format(seedThr [seedThr.length == 1 ? 0 : t]));
 		tp1.append("		Seeds	" + r.nSeeds);
 		tp1.append("		Objects before splitting	" + r.nComponents);
 		tp1.append("		Objects split	" + r.nSplit);
@@ -5841,8 +5909,15 @@ private ImagePlus finishPendingLabels(ImagePlus writeImp, ProgressReporter progr
 	if(needed > writeImp.getBitDepth()){
 		progress.updateBarText("Promoting output image to " + needed + "-bit to fit "
 				+ maxObjectsAll + " labels ...");
+		boolean valueKept = false;	// a segmented channel that is not labels: binary (that style) or spot detection
+		for(int c = 0; c < chosenAlgorithms.length; c++){
+			if(!RIDGE_DETECTION.equals(chosenAlgorithms [c]) && !EXPANSION_SEEDS.equals(chosenAlgorithms [c])
+					&& (!keepIntensities || SPOT_DETECTION.equals(chosenAlgorithms [c])))	valueKept = true;
+		}
 		tp1.append("Output image promoted from " + writeImp.getBitDepth() + "-bit to " + needed
-				+ "-bit (once, for all label-producing channels)");
+				+ "-bit (once, for all label-producing channels)"
+				+ (valueKept ? "; binary and spot channels keep their value (" + df0.format(Math.pow(2.0, writeImp.getBitDepth()) - 1)
+						+ "), which is no longer the image's maximum" : ""));
 		writeImp = ciliaQ_Prep_jnh.ridge_detection.RidgeSegmenter.promoteKeepingValues(writeImp, needed);
 	}else{
 		tp1.append("Output image bit depth unchanged (" + writeImp.getBitDepth() + "-bit)");
@@ -5904,9 +5979,10 @@ private static String mcib3dVersion(){
  *	Segment image using CANNY 3D method
  *
  *	@param separateFrames	"Threshold every time step independently"
+ *	@param tp1	the report: the low and the high threshold, once for all time steps when pooled, otherwise per time step
  * */
 private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress, ProcessSettings settings, ImagePlus writeImp, int channelWriteImp,
-		boolean separateFrames){
+		boolean separateFrames, TextCollector tp1){
 	ImagePlus selectedImp;
 	int indexSelected, indexWriteImp, indexChannelImp;
 	double maxValue = Math.pow(2.0, writeImp.getBitDepth()) - 1;
@@ -5919,6 +5995,8 @@ private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress
 	boolean pooled = cannyPools(channelImp, settings, separateFrames);
 	ImagePlus [] edges = new ImagePlus [pooled ? nFrames : 0];
 	double [] pooledThr = null;
+	tp1.append("	The thresholds apply to the edges (3D Edge and Symmetry Filter), not to the intensities");
+	tp1.append("	Time step #	Low Threshold	High Threshold");
 	if(pooled){
 		try{
 			ImageStack allEdges = null;
@@ -5936,6 +6014,7 @@ private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress
 			}
 			pooledThr = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.thresholds(new ImagePlus("edges of all time steps", allEdges),
 					settings);
+			tp1.append("	All timesteps:	" + df6.format(pooledThr [0]) + "	" + df6.format(pooledThr [1]));
 		}catch(Throwable e){
 			closeImages(edges);
 			throw e;
@@ -5971,7 +6050,9 @@ private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress
 			 * https://github.com/sRassmann/canny3d-thresholder, v0.1.0
 			 * For details see ciliaQ_Prep_jnh.canny3d_thresholder.Processing
 			 * */
-			selectedImp = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.doProcessing(selectedImp, settings, progress);
+			double [] thr = new double [2];
+			selectedImp = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.doProcessing(selectedImp, settings, progress, thr);
+			tp1.append("	" + df0.format(t+1) + "	" + df6.format(thr [0]) + "	" + df6.format(thr [1]));
 		}
 		
 		/*
@@ -6341,9 +6422,9 @@ private ImagePlus maximumProjection(ImagePlus imp, int startSlice, int endSlice)
  * 
  * If the method fails on the full histogram, the usual 256 bins are used and the user is notified.
  *
- * Additionally, new in V0.2.1: a 32-bit slice with any voxel that is not a number (NaN) or infinite gets the threshold
- * of ImageJ's stack histogram of that slice alone, which leaves those voxels out (see the code), and +Infinity if it has
- * no voxel with a value. Every other slice keeps the call of ImageJ's Threshold dialog.
+ * Additionally, new in V0.2.1: a 32-bit slice with any voxel that is not a number (NaN) or infinite gets the call of
+ * ImageJ's Threshold dialog on its non-NaN and non-infinite voxels only, and +Infinity if it has no voxel with a
+ * value. Every other slice gets that call as it is.
  *
  * @param imp		the channel
  * @param s			the slice, 1 <= s <= stack size
@@ -6356,14 +6437,24 @@ private double getSingleSliceImageThreshold (ImagePlus imp, int s, String chosen
 	imp.getProcessor().setSliceNumber(s);
 	
 	if(imp.getBitDepth() == 32){
-		/*	New in V0.2.1: NaN and infinite voxels (e.g. 0 / 0 and x / 0 after Divide by Background) left out. The call
-		 *	below, the one of ImageJ's Threshold dialog, converted a 32-bit slice to 8 bits between its minimum and maximum:
-		 *	a NaN voxel becomes 0 there, so it counts as the lowest intensity (e.g. Li 0.022 instead of 0.201 on a slice
-		 *	with 3 % NaN), and an infinite voxel makes the range infinite, so the threshold is -Infinity or not a number
-		 *	(Otsu -Infinity; Li, Triangle and Default NaN; ImageJ 1.54p; private test). The stack histogram (StackStatistics)
-		 *	leaves both out, so such a slice takes the threshold of the stack histogram of this slice alone, with the same
-		 *	rule for the bin. The macro command setAutoThreshold("<method> dark stack") on the slice alone gives the same;
-		 *	the Threshold dialog offers "Stack histogram" only for images of more than one plane. */
+		/*	New in V0.2.1: voxels that are not a number (NaN) or infinite are left out of the threshold. 
+		 *	Such values typically come from pre-processing with the 'Divide by Background' function, in which a
+		 *	division by zero creates them (0 / 0 -> NaN, x / 0 -> infinity) in background regions.
+		 *	
+		 *	Why this was introduced:
+		 *	To find a threshold, ImageJ sorts the intensities of the slice into 256 bins. A NaN voxel lands in the lowest
+		 *	bin, as if it were dark background. An infinite voxel makes the range endless. Either way the threshold comes
+		 *	out wrong, or not as a number at all.
+		 *	
+		 *	How NaN and infinite voxels are excluded:
+		 *	The same ImageJ call runs on a copy where only the voxels with a value count (a mask), with the bins
+		 *	spread from their lowest to their highest value ("no-reset" keeps that range). The threshold is then the one
+		 *	of the slice without these voxels. A slice without such voxels skips this and gets the call below.
+		 *	
+		 *	Tested (ImageJ 1.54p, 17 methods, 30 slices): slices without NaN and infinite voxels give the same threshold
+		 *	as before; with 5 such voxels per slice, 493 of 510 thresholds equal those of the slice without them, the others
+		 *	differ by one bin. 
+		 */
 		float [] pixels = (float []) imp.getProcessor().getPixels();
 		int withValue = 0;
 		for(int i = 0; i < pixels.length; i++) {
@@ -6373,13 +6464,32 @@ private double getSingleSliceImageThreshold (ImagePlus imp, int s, String chosen
 		}
 		if(withValue < pixels.length){
 			if(withValue == 0) {
-				return Double.POSITIVE_INFINITY;	// no voxel with a value: nothing passes, as in a slice without signal
+				// no voxel with a value: nothing passes, as in a slice without signal
+				return Double.POSITIVE_INFINITY;
 			}
-			ImagePlus slice = new ImagePlus("slice", imp.getProcessor().duplicate());
-			IJ.setAutoThreshold(slice, chosenAlg + " dark stack");
-			double threshold = slice.getProcessor().getMinThreshold();
-			slice.close();
-			return threshold;
+			ij.process.ImageProcessor ip = imp.getProcessor().duplicate();
+			ij.process.ByteProcessor mask = new ij.process.ByteProcessor(ip.getWidth(), ip.getHeight());
+			double min = Double.MAX_VALUE, max = -Double.MAX_VALUE;
+			for(int i = 0; i < pixels.length; i++) {
+				if(Float.isFinite(pixels [i])) {
+					mask.set(i, 255);
+					min = Math.min(min, pixels [i]);
+					max = Math.max(max, pixels [i]);
+				}
+			}
+			if(min == max) {
+				/*
+				 * All voxels with a value have the same value (e.g. 0): no signal, so nothing passes, as in a slice without
+				 * signal (flatParts). A finite threshold would let the infinite voxels pass. setMinAndMax(0, 0) would
+				 * also reset the range to all voxels, the infinite ones included (threshold infinite or not a number).
+				 */
+				return Double.POSITIVE_INFINITY;
+			}
+			ip.setRoi(new java.awt.Rectangle(0, 0, ip.getWidth(), ip.getHeight()));
+			ip.setMask(mask);
+			ip.setMinAndMax(min, max);
+			ip.setAutoThreshold(chosenAlg + " dark no-reset");
+			return ip.getMinThreshold();
 		}
 	}
 	

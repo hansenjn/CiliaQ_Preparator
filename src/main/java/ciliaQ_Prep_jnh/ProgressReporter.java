@@ -24,7 +24,7 @@ public interface ProgressReporter {
 
 	/**
 	 * New V0.2.1: the ERROR and NOTE messages of one task (1 = the first image), oldest first, each as
-	 * "ERROR<tab>message" or "WARNING<tab>message", so the plugin can write them into that image's report (_CQP.txt).
+	 * "ERROR<tab>message" or "NOTE<tab>message", so the plugin can write them into that image's report (_CQP.txt).
 	 * Each implementation stores next to every message the task during which it came. LOG messages are left out.
 	 */
 	java.util.List<String> getNotes(int task);

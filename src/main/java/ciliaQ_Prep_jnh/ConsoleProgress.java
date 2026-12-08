@@ -17,7 +17,7 @@ public class ConsoleProgress implements ProgressReporter {
 	private final int tasks;
 	private int task = 1;
 	private String lastText = "";
-	private final java.util.ArrayList<String> notes = new java.util.ArrayList<String>();		// New V0.2.1: "ERROR/WARNING<tab>message"
+	private final java.util.ArrayList<String> notes = new java.util.ArrayList<String>();		// New V0.2.1: "ERROR/NOTE<tab>message"
 	private final java.util.ArrayList<Integer> noteTasks = new java.util.ArrayList<Integer>();	// New V0.2.1: the task of each note
 
 	public ConsoleProgress(String [] taskList, int tasks) {
@@ -59,7 +59,7 @@ public class ConsoleProgress implements ProgressReporter {
 			IJ.log(message);
 		}
 		if (type != LOG) {	// New V0.2.1: kept for the report, see getNotes
-			notes.add((type == ERROR ? "ERROR" : "WARNING") + "	" + message);
+			notes.add((type == ERROR ? "ERROR" : "NOTE") + "	" + message);
 			noteTasks.add(task);
 		}
 	}
