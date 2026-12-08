@@ -287,6 +287,8 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 			+ "  - Settings files of earlier versions load with a note: do not merge results with earlier versions\n"
 			+ "\n"
 			+ "Fixed:\n"
+			+ "  - 'Threshold every time step independently' applies to every method. Canny 3D without it pools its\n"
+			+ "    thresholds over the time steps (before: per time step; older settings files load it ticked).\n"
 			+ "  - Canny 3D thresholds of type 'Custom Value' are applied and recorded.\n"
 			+ "  - The maximum projection of a 32-bit channel keeps negative values (they were set to 0 before).\n"
 			+ "  - Thresholds per slice, of the maximum projection (default) and of 2D images are as in ImageJ's\n"
@@ -1049,8 +1051,16 @@ public void run(String arg) {
 		   							+ "\nThis image was not processed - no output was written.", ProgressReporter.ERROR);
 		   					break running;
 		   				}
+		   				
+		   				String cannyMemory = cannyPools(tempImp, cannySettings [c], separateTimesteps [c]) ? cannyMemoryProblem(tempImp) : null;
+		   				if(cannyMemory != null){
+		   					progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] + ": " + cannyMemory
+		   							+ "\nThis image was not processed - no output was written.", ProgressReporter.ERROR);
+		   					break running;
+		   				}
+		   				
 		   				try {
-		   					segmentUsingCanny3D(tempImp, progress, cannySettings [c], procImp, channelIDs [c]); 				   				
+		   					segmentUsingCanny3D(tempImp, progress, cannySettings [c], procImp, channelIDs [c], separateTimesteps [c]); 				   				
 			   			}catch(Exception e) {
 			   				rethrowIfRunEnds(e);	// a cancelled macro ends the run, as in the catch after the task loop
 			   				progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] 
@@ -1072,8 +1082,9 @@ public void run(String arg) {
 		   				tp1.append("Hysteresis threshold(s) for channel " + channelIDs [c]);
 		   				thresholdsHyst = getHysteresisThresholds(tempImp, c, separateTimesteps [c], progress);
 		   				
-		   				// New in V0.2.1: a time step without signal gets no threshold (+Infinity), see flatParts and segmentUsingHysteresis
-		   				if(separateTimesteps [c]){
+		   				// New in V0.2.1: a time step without signal gets no threshold (+Infinity), see flatParts and segmentUsingHysteresis.
+		   				// With both thresholds custom, every time step has its own row anyway, so this holds pooled too (as CUSTOM threshold).
+		   				if(separateTimesteps [c] || (chosenLowAlg [c].equals(hystAlgorithms [0]) && chosenHighAlg [c].equals(hystAlgorithms [0]))){
 		   					boolean [][] flatHyst = flatParts(tempImp, thresholdsHyst.length, 1, channelIDs [c], task, progress);
 		   					for(int t = 0; t < thresholdsHyst.length; t++) {
 		   						if(flatHyst [t][0]) {
@@ -1110,7 +1121,7 @@ public void run(String arg) {
 		   				progress.updateBarText("Segment channel " + channelIDs [c] + " with SPOT DETECTION ...");
 		   				try {
 		   					segmentUsingSpotDetection(tempImp, progress, spotSettings [c],
-		   							procImp, channelIDs [c], tp1);
+		   							procImp, channelIDs [c], separateTimesteps [c], tp1);
 		   				}catch(SettingsRejectedException e) {
 		   					progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] + ": "
 		   							+ e.getMessage() + "\nThis image was not processed - no output was written.",
@@ -1206,20 +1217,42 @@ public void run(String arg) {
 		   				 * the result; dividing 16-bit data by 65535 would compress these images into
 		   				 * [0, 0.5]. Using the stack maximum rather than each slice's keeps the surfaces
 		   				 * of different slices on one scale.
-		   				 */
-		   				double [] pNorm = ciliaQ_Prep_jnh.local_threshold.Phansalkar.stackRange(tempImp);
-		   				tp1.append("	Normalisation range (stack min - max)	" + df3.format(pNorm [0])
-		   						+ " - " + df3.format(pNorm [1]));
+		   				 * 
+		   				 * With "Threshold every time step independently", each time step is normalised by its own range, so a time
+		   				 * step that is brighter as a whole (e.g. before bleaching) keeps the sensitivity of the others. */
+		   				boolean pPerFrame = separateTimesteps [c] && procImp.getNFrames() > 1;
+		   				double [][] pNorm = new double [pPerFrame ? procImp.getNFrames() : 1][];
+		   				if(pPerFrame){
+		   					tp1.append("	Normalisation range	per time step (Threshold every time step independently)");
+		   					tp1.append("	Time step #	Normalisation range (min - max)");
+		   					for(int t = 0; t < pNorm.length; t++){
+		   						pNorm [t] = ciliaQ_Prep_jnh.local_threshold.Phansalkar.frameRange(tempImp, t+1);
+		   						tp1.append("	" + df0.format(t+1) + "	" + df3.format(pNorm [t][0]) + " - " + df3.format(pNorm [t][1]));
+		   					}
+		   				}else{
+		   					pNorm [0] = ciliaQ_Prep_jnh.local_threshold.Phansalkar.stackRange(tempImp);
+		   					tp1.append("	Normalisation range (stack min - max)	" + df3.format(pNorm [0][0])
+		   							+ " - " + df3.format(pNorm [0][1]));
+		   				}
 		   				tp1.append("	Time step #	Slice #	Threshold range");
+		   				/*	A plane without signal is not segmented, as with every other threshold (flatParts): on a plane of one value
+		   				 *	the local standard deviation is 0, so the threshold falls below the value and the whole plane would pass. */
+		   				boolean [][] pFlat = flatParts(tempImp, procImp.getNFrames(), procImp.getNSlices(), channelIDs [c], task, progress);
 		   				for(int t = 0; t < procImp.getNFrames(); t++){
 		   					progress.updateBarText("Applying segmentation to channel " + channelIDs [c] + " ...");
 		   					progress.addToBar(1.0/procImp.getNFrames());
 		   					for(int sl = 0; sl < procImp.getNSlices(); sl++){
 		   						if(keepAwake)	stayAwake();
 		   						int tempIdx = tempImp.getStackIndex(1, sl+1, t+1)-1;
+		   						if(pFlat [t][sl]){
+		   							tp1.append("	" + df0.format(t+1) + "	" + df0.format(sl+1) + "	" + df3.format(Double.POSITIVE_INFINITY));
+		   							this.segmentImage(procImp, Double.POSITIVE_INFINITY, procImp.getStackIndex(channelIDs [c], sl+1, t+1)-1,
+		   									tempImp, tempIdx);
+		   							continue;
+		   						}
 		   						float [] surf = ciliaQ_Prep_jnh.local_threshold.Phansalkar.surface(
 		   								tempImp.getStack().getProcessor(tempIdx+1), ps.radius,
-		   								pNorm [0], pNorm [1], ps.k, ps.r, ps.p, ps.q);
+		   								pNorm [pPerFrame ? t : 0][0], pNorm [pPerFrame ? t : 0][1], ps.k, ps.r, ps.p, ps.q);
 		   						double mn = Double.MAX_VALUE, mx = -Double.MAX_VALUE;
 		   						for(int i = 0; i < surf.length; i++){
 		   							if(surf [i] < mn)	mn = surf [i];
@@ -1718,6 +1751,9 @@ private static String endsBefore(String line){
  * Settings files written before V0.2.1 do not record whether the thresholds of a HYSTERESIS channel were
  * determined for every time step separately. Those versions wrote the line "Every time step separately segmented." only
  * for the plain threshold methods, so such a channel loaded with the default (not separately) without a word.
+ *
+ * CANNY 3D thresholded every time step separately in those versions, whatever the setting. So a CANNY 3D channel loads
+ * with the setting on, which reproduces those results; warnOlderVersion notes it.
  * 
  * In GUI mode, a dialog asks for the setting, as CiliaQ does for parameters that older files lack. In a macro, a warning says
  * that the default is used (Log, and the report's "Notes and errors"). With two CUSTOM thresholds nothing is determined
@@ -1731,6 +1767,12 @@ private static String endsBefore(String line){
 private boolean askMissingTimeStepSetting(String version){
 	if(!versionBefore(version, 0, 2, 1)) {
 		return true;
+	}
+	
+	for(int c = 0; c < chosenAlgorithms.length; c++){
+		if(chosenAlgorithms [c].equals("CANNY 3D")){
+			separateTimesteps [c] = true;
+		}
 	}
 	
 	// Find channels that are using a hysteresis threshold
@@ -1774,13 +1816,30 @@ private boolean askMissingTimeStepSetting(String version){
 }
 
 /**
+ * @return the CANNY 3D channels, e.g. "channel 3" or "channels 1, 3", or null if there is none.
+ * New in V0.2.1
+ * */
+private String cannyChannelList(){
+	String s = null;
+	int n = 0;
+	for(int c = 0; c < chosenAlgorithms.length; c++){
+		if(chosenAlgorithms [c].equals("CANNY 3D")){
+			s = (s == null ? "" : s + ", ") + channelIDs [c];
+			n++;
+		}
+	}
+	return s == null ? null : (n > 1 ? "channels " : "channel ") + s;
+}
+
+/**
  * Settings from a file of a version before V0.2.1. This version computes some results differently, e.g. the thresholds
  * per slice, of a projection and of 2D images: this version determines them as ImageJ's Threshold dialog does; earlier
  * versions determined them one histogram bin lower when run with ImageJ 1.54g (October 2023) or later (for 16- and
  * 32-bit images a bin can span many intensities). So the results can differ from those the file's version gave; only
  * that version, with the ImageJ version the results were made with, reproduces them exactly (files of V0.2.0 or later
  * record it). The note goes to the Log; in GUI mode, a dialog also says so and asks whether to go on. Either way every
- * image's report repeats it (olderVersionNote, in its "Notes and errors").
+ * image's report repeats it (olderVersionNote, in its "Notes and errors"). For CANNY 3D channels, the note also says that
+ * "every time step independently" was switched on (askMissingTimeStepSetting).
  * 
  * New in V0.2.1
  *
@@ -1799,7 +1858,13 @@ private boolean warnOlderVersion(String version){
 			+ " intensities). So the results can differ from those of " + version + ". To reproduce those exactly, use "
 			+ version + " with the ImageJ version they were made with (files of V0.2.0 or later record it). Do not merge"
 			+ " these results with results of earlier versions.";
+	String canny = cannyChannelList();
+	if(canny != null){
+		olderVersionNote += " CANNY 3D (" + canny + "): 'threshold every time step independently' was switched on,"
+				+ " since earlier versions thresholded every time step independently with CANNY 3D.";
+	}
 	IJ.log(PLUGIN_NAME + ": NOTE - " + olderVersionNote);
+
 	if(IJ.macroRunning() || GraphicsEnvironment.isHeadless()){
 		return true;
 	}
@@ -1813,6 +1878,8 @@ private boolean warnOlderVersion(String version){
 			+ "\n(for 16- and 32-bit images a bin can span many intensities)."
 			+ "\nThe results can therefore differ from those of " + version + "; only " + version + ", with the ImageJ version"
 			+ "\nthe results were made with, reproduces them exactly (files of V0.2.0 or later record it)."
+			+ (canny == null ? "" : "\n\nCANNY 3D (" + canny + "): 'threshold every time step independently' was switched on,"
+					+ "\nsince earlier versions thresholded every time step independently with CANNY 3D.")
 			+ "\n\nYou can go on, but do not merge these results with results of earlier versions.", INSTRUCTIONS_FONT);
 	gd.setOKLabel("Go on");
 	gd.showDialog();
@@ -2986,7 +3053,7 @@ private boolean enterSettings() {
 			+ " pressing OK (exceptions: plain threshold algorithms & 'CUSTOM threshold').", INSTRUCTIONS_FONT);	
 	gd.setInsets(0,0,0);	gd.addNumericField("If 'CUSTOM threshold' was selected, specify threshold here", customThr[0], 2);
 	gd.setInsets(0,0,0);	gd.addChoice("Stack handling (not used by CANNY, PHANSALKAR, RIDGE, SPOT): ", stackMethod, chosenStackMethods[0]);	
-	gd.setInsets(0,0,0);	gd.addCheckbox("Threshold every time step independently (not used by CANNY, PHANSALKAR)", separateTimesteps [0]);
+	gd.setInsets(0,0,0);	gd.addCheckbox("Threshold every time step independently", separateTimesteps [0]);
 
 	// New in V0.2.1
 	gd.setInsets(5,0,0);
@@ -3086,7 +3153,7 @@ private boolean enterSettings() {
 				+ " pressing OK (exceptions: plain threshold algorithms & 'CUSTOM threshold').", INSTRUCTIONS_FONT);	
 		gd2.setInsets(0,0,0);	gd2.addNumericField("If 'CUSTOM threshold' was selected, specify threshold here", customThr[0], 2);
 		gd2.setInsets(0,0,0);	gd2.addChoice("Stack handling (not used by CANNY, PHANSALKAR, RIDGE, SPOT): ", stackMethod, chosenStackMethods[0]);	
-		gd2.setInsets(0,0,0);	gd2.addCheckbox("Threshold every time step independently (not used by CANNY, PHANSALKAR)", separateTimesteps [0]);
+		gd2.setInsets(0,0,0);	gd2.addCheckbox("Threshold every time step independently", separateTimesteps [0]);
 		
 		gd2.setInsets(5,0,0);
 		gd2.addCheckbox("Automatic threshold from the full 16-bit histogram (advanced, not used by CANNY)", histogram16bit [0]);
@@ -4075,11 +4142,10 @@ private String recordRidge(String key, ciliaQ_Prep_jnh.ridge_detection.RidgeSett
 				s += p + "canny-high-thr=" + Numbers.exact(cannySettings [c].getHighThreshold(), 6) + " ";
 		}
 		if(!chosenAlgorithms [c].equals("CANNY 3D")){
-
 			s += p + "stack=[" + chosenStackMethods [c] + "] ";
-			if(separateTimesteps [c])	s += p + "separate-timesteps ";
 			if(histogram16bit [c])	s += p + "16-bit-histogram ";
 		}
+		if(separateTimesteps [c])	s += p + "separate-timesteps ";
 	}
 	return s;	// trailing space is harmless: macro options are space-separated
 }
@@ -4823,8 +4889,23 @@ private boolean[][] flatParts(ImagePlus imp, int nGroups, int nPerGroup, int cha
 	// Per slice pooled over several time steps, slice s is checked across all of them
 	boolean acrossFrames = nGroups == 1 && imp.getNFrames() > 1;
 	for (int g = 0; g < nGroups; g++) {
+		boolean everySlice = nPerGroup > 1;
 		for (int s = 0; s < nPerGroup; s++) {
 			flat[g][s] = isFlat(imp, acrossFrames ? 0 : g + 1, nPerGroup == 1 ? 0 : s + 1);
+			everySlice = everySlice && flat[g][s];
+		}
+		if (everySlice) {
+			// one note, not one per slice (a time-lapse with 50 empty slices per time step)
+			// worded as for one time step when the whole time step holds one value (as ridge detection says it)
+			boolean oneValue = nGroups > 1 && isFlat(imp, g + 1, 0);
+			progress.notifyMessage("Task " + (task + 1) + "/" + tasks + ", channel " + channelID + ": "
+					+ (oneValue ? "time step " + (g + 1) + " has the same value in every voxel"
+							: "every slice" + (nGroups > 1 ? " of time step " + (g + 1) : acrossFrames ? " (in every time step)" : "")
+									+ " has one value in all its voxels")
+					+ " after preprocessing (no signal) - nothing was segmented there.", ProgressReporter.NOTIFICATION);
+			continue;
+		}
+		for (int s = 0; s < nPerGroup; s++) {
 			if (flat[g][s]) {
 				progress.notifyMessage("Task " + (task + 1) + "/" + tasks + ", channel " + channelID + ": "
 						+ (nPerGroup == 1 ? "time step " + (g + 1)
@@ -4875,7 +4956,7 @@ private void applyMedianFilter(ImagePlus imp, double radius){
  * Unlike ridge detection this does NOT need to promote the output image.
  */
 private void segmentUsingSpotDetection(ImagePlus channelImp, ProgressReporter progress,
-		ciliaQ_Prep_jnh.spot_detection.SpotSettings ss, ImagePlus writeImp, int channelWriteImp,
+		ciliaQ_Prep_jnh.spot_detection.SpotSettings ss, ImagePlus writeImp, int channelWriteImp, boolean separateFrames,
 		TextCollector tp1) throws Exception {
 	
 	/*	The difference-of-Gaussians filter spreads every NaN or infinite voxel over its kernel, and the maxima at the rims
@@ -4913,14 +4994,20 @@ private void segmentUsingSpotDetection(ImagePlus channelImp, ProgressReporter pr
 		tp1.append("	NOTE	" + cNote);
 	}
 	
+	/*	The automatic minimum spot intensity comes from all time steps together, unless "Threshold every time step
+	 *	independently" is on, as the thresholds of the other methods. */
+	boolean pooledMin = ss.autoMinIntensity && !separateFrames && channelImp.getNFrames() > 1;
+	double minPooled = pooledMin ? ciliaQ_Prep_jnh.spot_detection.SpotDetector.autoMinIntensity(channelImp) : Double.NaN;
+	
 	double maxValue = Math.pow(2.0, writeImp.getBitDepth()) - 1.0;
 	int totalSpots = 0, totalRejected = 0;
 	for(int t = 0; t < channelImp.getNFrames(); t++){
 		if(keepAwake) stayAwake();
 		progress.updateBarText("Spot detection on channel " + channelWriteImp + ", frame " + (t+1) + " ...");
 		ImagePlus selectedImp = getSelectedTimepoints(channelImp, t+1, t+1, false);
-		ciliaQ_Prep_jnh.spot_detection.SpotDetector.Result r =
-				ciliaQ_Prep_jnh.spot_detection.SpotDetector.detect(selectedImp, ss);
+		ciliaQ_Prep_jnh.spot_detection.SpotDetector.Result r = pooledMin
+				? ciliaQ_Prep_jnh.spot_detection.SpotDetector.detect(selectedImp, ss, minPooled)
+				: ciliaQ_Prep_jnh.spot_detection.SpotDetector.detect(selectedImp, ss);
 		/* Clear first: the output channel still holds the copied original intensities. */
 		ciliaQ_Prep_jnh.spot_detection.SpotDetector.clearChannel(writeImp, channelWriteImp, t,
 				selectedImp.getNSlices());
@@ -4928,7 +5015,8 @@ private void segmentUsingSpotDetection(ImagePlus channelImp, ProgressReporter pr
 		totalSpots += r.spots.size();
 		totalRejected += r.rejectedByIntensity;
 		if(t == 0){
-			tp1.append("	Minimum spot intensity used	" + df3.format(r.minIntensityUsed));
+			tp1.append("	Minimum spot intensity used (" + (pooledMin ? "all time steps" : "frame 1") + ")	"
+					+ df3.format(r.minIntensityUsed));
 			tp1.append("	Spots before z-consolidation (frame 1)	" + r.beforeZConsolidation);
 			tp1.append("	Spots after z-consolidation (frame 1)	" + r.spots.size());
 		}
@@ -5175,7 +5263,14 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 			deriveSeedRidge(seedRs, origImp, writeImp, channelWriteImp, 1, nFrames == 1 ? "frame 1" : "all " + nFrames + " frames", tp1);
 		}
 	}
+	double seedSpotMin = Double.NaN;	// the automatic minimum spot intensity of all time steps, when they are pooled
 	if(es.seedSource.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_SPOT)){
+		/*	As for spot detection, the automatic minimum spot intensity of the seeds comes from all time steps together,
+		 *	unless "Threshold every time step independently" is on. */
+		if(!seedPerFrame && nFrames > 1){
+			seedSpotMin = ciliaQ_Prep_jnh.spot_detection.SpotDetector.autoMinIntensity(channelImp);
+			tp1.append("	Spot seeds: minimum spot intensity (all time steps)	" + df3.format(seedSpotMin));
+		}
 		/*	Spot seeds blur z by the voxel size. Since a stack calibrated in pixels has none, it is blurred as if its voxels
 		 *	were cubic, so the note says so, once per channel, as for spot detection. */
 		String vNote = ciliaQ_Prep_jnh.spot_detection.SpotDetector.voxelSizeNote(channelImp);
@@ -5194,6 +5289,7 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 	}
 
 	int [][] labelsPerFrame = new int [nFrames][];
+	boolean [] extentHoldsAll = new boolean [nFrames];	// per time step: the extent holds every voxel (the note after them)
 	int maxLabels = 0;
 	for(int t = 0; t < nFrames; t++){
 		if(keepAwake) stayAwake();
@@ -5236,6 +5332,8 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 			}
 		}
 
+		extentHoldsAll [t] = !es.customValueForLowThreshold() && holdsEveryVoxel(mask, selectedImp);
+		
 		int [] seeds;
 		if(seedRidge){
 			ciliaQ_Prep_jnh.ridge_detection.RidgeSettings rs = seedRs;
@@ -5282,6 +5380,10 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 			seeds = sg.seedsFromRidges(rr, mask);
 		}else if(es.seedSource.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_SPOT)){
 			ciliaQ_Prep_jnh.spot_detection.SpotSettings spotSet = es.toSpotSettings();
+			if(!Double.isNaN(seedSpotMin)){
+				spotSet.autoMinIntensity = false;
+				spotSet.minIntensity = seedSpotMin;
+			}
 			String spotReject = spotSet.rejectionReason();
 			if(spotReject != null) throw new SettingsRejectedException("Expansion seed detection: " + spotReject);
 			seeds = sg.seedsFromSpots(selectedImp, mask, spotSet);
@@ -5327,6 +5429,29 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 		selectedImp.changes = false;
 		selectedImp.close();
 	}
+	
+	/*	An automatic threshold that lets every voxel of a time step pass (e.g. 0 on the full 16-bit histogram of a channel
+	 *	with a zero background) puts every voxel into the extent, so the objects grow over the whole image. The plain
+	 *	thresholds get a note on this (reportMaskMetrics, which leaves expansion out), so expansion gets one, once per
+	 *	channel. The extent is counted, not the threshold compared with 0: 32-bit channels can hold negative values, and
+	 *	for dark-line ridge seeds the extent is found on the inverted copy. Only time steps in which objects grew are
+	 *	named: without a seed in it (e.g. a time step without signal in a pooled run), nothing grows over the extent. A
+	 *	custom value of 0 is warned about before the run (validateSettings). */
+	String floodedFrames = "";
+	for(int t = 0; t < nFrames; t++){
+		if(extentHoldsAll [t] && hasLabel(labelsPerFrame [t])){
+			floodedFrames += (floodedFrames.isEmpty() ? "" : ", ") + (t+1);
+		}
+	}
+	if(!floodedFrames.isEmpty()){
+		String floodNote = "the automatic threshold for the object extent lets every voxel pass"
+				+ (nFrames > 1 ? " in time step" + (floodedFrames.contains(",") ? "s " : " ") + floodedFrames : "")
+				+ ", so the objects grow over the whole image. Try another method for the extent, or the 16-bit histogram"
+				+ " off; with a background of 0, the style '" + intensityVariant [2] + "' keeps it out of the extent.";
+		progress.notifyMessage("Channel " + channelWriteImp + ": " + floodNote, ProgressReporter.NOTIFICATION);
+		tp1.append("	NOTE	" + floodNote);
+	}
+	
 	tp1.append("	Objects in the label image (max over frames)	" + maxLabels);
 	if(maxLabels == 0){
 		// as for spot detection: an empty label channel is said, not only counted in the report
@@ -5340,6 +5465,28 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 	pendingExpansionChannel [channelIndex] = channelWriteImp;
 	pendingExpansionMax [channelIndex] = maxLabels;
 	return writeImp;
+}
+
+/** @return true if mask holds every voxel of the time step imp that has a value: NaN voxels pass no threshold, so they
+ *  are left out (e.g. 0/0 after Divide by Background). The mask is in the order of the voxels, slice by slice.
+ *  New in V0.2.1 */
+private static boolean holdsEveryVoxel(boolean [] mask, ImagePlus imp){
+	int n = imp.getWidth() * imp.getHeight();
+	for(int z = 0; z < imp.getStackSize(); z++){
+		ij.process.ImageProcessor plane = imp.getStack().getProcessor(z+1);
+		for(int i = 0; i < n; i++){
+			if(!mask [z * n + i] && !Float.isNaN(plane.getf(i)))	return false;
+		}
+	}
+	return true;
+}
+
+/** @return true if labels holds a label (a value above 0). New in V0.2.1 */
+private static boolean hasLabel(int [] labels){
+	for(int i = 0; i < labels.length; i++){
+		if(labels [i] > 0)	return true;
+	}
+	return false;
 }
 
 /**
@@ -5558,6 +5705,7 @@ private ImagePlus segmentUsingRidgeDetection(ImagePlus channelImp, ProgressRepor
 	
 	// planes on which the detector failed, over all frames
 	int failedPlanes = 0;
+	int flatFrames = 0;	// time steps without signal, each noted
 		
 	/*	Dark lines are detected as bright lines on an inverted copy of the channel.
 	 *	On the inverted copy everything runs as for bright lines. The thresholds stay those
@@ -5569,6 +5717,17 @@ private ImagePlus segmentUsingRidgeDetection(ImagePlus channelImp, ProgressRepor
 			progress.updateBarText("Ridge detection on channel " + channelWriteImp + ", frame " + (t+1) + " ...");
 			ciliaQ_Prep_jnh.ridge_detection.RidgeSettings rsT = rs;
 			if(perFrame){	// The statistics and thresholds of this time step alone
+				if(isFlat(channelImp, t+1, 0)){
+					/*	A time step without signal stays empty with a note, as with every other method (flatParts); no
+					 *	threshold can be derived there, which is not an error of the image. */
+					progress.notifyMessage("Channel " + channelWriteImp + ": time step " + (t+1) + " has the same value in every voxel"
+							+ " after preprocessing (no signal) - nothing was segmented there.", ProgressReporter.NOTIFICATION);
+					tp1.append("	Frame " + (t+1) + "	NOT SEGMENTED: no signal (the same value in every voxel)");
+					flatFrames++;
+					res [t] = ciliaQ_Prep_jnh.ridge_detection.RidgeSegmenter.Result.empty(channelImp.getWidth(), channelImp.getHeight(),
+							channelImp.getNSlices());
+					continue;
+				}
 				ImagePlus frameImp = getSelectedTimepoints(channelImp, t+1, t+1, false);
 				double [] stT = CiliaQPrepStatistics.medianPercentilesMad(frameImp);
 				SignalRange srT = new SignalRange(frameImp, writeImp, channelWriteImp, t+1, rs.darkLine);
@@ -5613,8 +5772,9 @@ private ImagePlus segmentUsingRidgeDetection(ImagePlus channelImp, ProgressRepor
 		}
 	}
 	tp1.append("	Detected filaments (max over frames)	" + maxObjects);
-	if(maxObjects == 0){
-		// as for spot detection: an empty label channel is said, not only counted in the report
+	if(maxObjects == 0 && flatFrames < channelImp.getNFrames()){
+		// as for spot detection: an empty label channel is notified about, not only counted in the report;
+		// except when every time step had no signal, since then each got its note
 		progress.notifyMessage("Channel " + channelWriteImp + ": ridge detection found NO filaments. Check the contrast"
 				+ " sensitivity (higher = stricter, so a lower one finds more), the minimum and maximum filament length, and"
 				+ " that the channel carries filaments.", ProgressReporter.NOTIFICATION);
@@ -5740,33 +5900,79 @@ private static String mcib3dVersion(){
 	return "unknown";
 }
 
-/**	
- *	Segment image using CANNY 3D method 
+/**
+ *	Segment image using CANNY 3D method
+ *
+ *	@param separateFrames	"Threshold every time step independently"
  * */
-private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress, ProcessSettings settings, ImagePlus writeImp, int channelWriteImp){
+private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress, ProcessSettings settings, ImagePlus writeImp, int channelWriteImp,
+		boolean separateFrames){
 	ImagePlus selectedImp;
 	int indexSelected, indexWriteImp, indexChannelImp;
 	double maxValue = Math.pow(2.0, writeImp.getBitDepth()) - 1;
-	for(int t = 0; t < channelImp.getNFrames(); t++){
+	
+	/*	New in V0.2.1: without "Threshold every time step independently", the thresholds come from the edges of all time
+	 *	steps together, as the other methods pool theirs. So the edges of every time step are computed first and kept in
+	 *	memory until the thresholds are known (32-bit, 4 bytes per voxel of the channel). With two custom thresholds
+	 *	nothing is determined, so every time step is processed on its own. */
+	int nFrames = channelImp.getNFrames();
+	boolean pooled = cannyPools(channelImp, settings, separateFrames);
+	ImagePlus [] edges = new ImagePlus [pooled ? nFrames : 0];
+	double [] pooledThr = null;
+	if(pooled){
+		try{
+			ImageStack allEdges = null;
+			for(int t = 0; t < nFrames; t++){
+				if(keepAwake) {
+					stayAwake();
+				}
+				edges [t] = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.edges(getSelectedTimepoints(channelImp, t+1, t+1, false),
+						settings, progress);
+				if(allEdges == null)	allEdges = new ImageStack(edges [t].getWidth(), edges [t].getHeight());
+				for(int s = 1; s <= edges [t].getStackSize(); s++){
+					allEdges.addSlice(edges [t].getStack().getProcessor(s));	// the same pixels, no copy
+				}
+				progress.addToBar(0.4/(double)(nFrames));
+			}
+			pooledThr = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.thresholds(new ImagePlus("edges of all time steps", allEdges),
+					settings);
+		}catch(Throwable e){
+			closeImages(edges);
+			throw e;
+		}
+	}
+	
+	for(int t = 0; t < nFrames; t++){
 		if(keepAwake) {
 			stayAwake();
 		}
 		
-		/*
-		 * Extract single time point and 
-		 * */
-		selectedImp = getSelectedTimepoints(channelImp, t+1, t+1, false);	
-		
-		if(keepAwake) {
-			stayAwake();
+		if(pooled){
+			ImagePlus frameEdges = edges [t];
+			edges [t] = null;	// binarize closes them, also after an error
+			try{
+				selectedImp = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.binarize(frameEdges, pooledThr [0], pooledThr [1], progress);
+			}catch(Throwable e){
+				closeImages(edges);	// those of the time steps after this one
+				throw e;
+			}
+		}else{
+			/*
+			 * Extract single time point and
+			 * */
+			selectedImp = getSelectedTimepoints(channelImp, t+1, t+1, false);
+			
+			if(keepAwake) {
+				stayAwake();
+			}
+			
+			/*
+			 * Convert using the Canny 3D plugin by S. Rassmann:
+			 * https://github.com/sRassmann/canny3d-thresholder, v0.1.0
+			 * For details see ciliaQ_Prep_jnh.canny3d_thresholder.Processing
+			 * */
+			selectedImp = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.doProcessing(selectedImp, settings, progress);
 		}
-		
-		/*
-		 * Convert using the Canny 3D plugin by S. Rassmann: 
-		 * https://github.com/sRassmann/canny3d-thresholder, v0.1.0
-		 * For details see ciliaQ_Prep_jnh.canny3d_thresholder.Processing
-		 * */			
-		selectedImp = ciliaQ_Prep_jnh.canny3d_thresholder.Processing.doProcessing(selectedImp, settings, progress);
 		
 		/*
 		 * Write back to image
@@ -5799,12 +6005,58 @@ private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress
 		selectedImp.changes = false;
 		selectedImp.close();
 		System.gc();
-		progress.addToBar(0.8/(double)(channelImp.getNFrames()));
+		progress.addToBar((pooled ? 0.4 : 0.8)/(double)(nFrames));
 	}
 }
 
-/**	
- *	Segment image using Hysteresis threshold 
+/** @return true if CANNY 3D determines its thresholds on the edges of all time steps together: without "Threshold every
+ *  time step independently", on more than one time step, unless both thresholds are custom. New in V0.2.1 */
+private static boolean cannyPools(ImagePlus channelImp, ProcessSettings settings, boolean separateFrames){
+	return !separateFrames && channelImp.getNFrames() > 1
+			&& !(settings.customValueForLowThreshold() && settings.customValueForHighThreshold());
+}
+
+/**
+ * Pooled CANNY 3D keeps the edges of every time step in memory (32-bit) until its thresholds are known. An
+ * OutOfMemoryError there is an Error, which ends the whole batch, so an image whose edges would not fit is refused
+ * before, with what to do. The need: 4 bytes per voxel of the channel for the edges, and about 16 per voxel of one
+ * time step for its filtering (the gradients in x, y and z, the edges, the blurred copy).
+ * Measured on a 512 x 512 x 16 slices x 12 time steps channel: it ran with 269 MB free and ran out of memory with
+ * about 242 MB; this estimate gives 256 MB. So it is compared with the free memory itself, without a margin, which
+ * would refuse images that fit.
+ * 
+ * New in V0.2.1
+ * 
+ * @return why the image cannot be processed, or null if it fits
+ */
+private static String cannyMemoryProblem(ImagePlus channelImp){
+	long frameVoxels = (long) channelImp.getWidth() * channelImp.getHeight() * channelImp.getNSlices();
+	return cannyMemoryProblem(4L * frameVoxels * channelImp.getNFrames() + 16L * frameVoxels);
+}
+
+/** As cannyMemoryProblem(ImagePlus), for a need in bytes. New in V0.2.1 */
+static String cannyMemoryProblem(long needed){
+	System.gc();
+	long free = IJ.maxMemory() - IJ.currentMemory();
+	if(needed <= free)	return null;
+	return "CANNY 3D pools its thresholds over the time steps and needs about " + (needed >> 20) + " MB for the edges of"
+			+ " all of them, but only about " + (free >> 20) + " MB are free. Tick 'Threshold every time step independently'"
+			+ " (each time step on its own), or give Fiji more memory (Edit > Options > Memory & Threads).";
+}
+
+/** Closes the images that are not null, without asking to save them. New in V0.2.1 */
+private static void closeImages(ImagePlus [] imps){
+	for(int i = 0; i < imps.length; i++){
+		if(imps [i] != null){
+			imps [i].changes = false;
+			imps [i].close();
+			imps [i] = null;
+		}
+	}
+}
+
+/**
+ *	Segment image using Hysteresis threshold
  * */
 private void segmentUsingHysteresis(ImagePlus channelImp, ProgressReporter progress, double thresholds [][], ImagePlus writeImp, int channelWriteImp){
 	ImagePlus selectedImp;
@@ -6422,7 +6674,12 @@ private void addSettingsBlockToPanel(TextCollector tp, Date startDate, String na
 			if(cannySettings[i].customValueForHighThreshold()) {
 				tp.append("			Manually selected high threshold:	" + cannySettings[i].getHighThreshold());
 			}
-			tp.append("		Every time step separately segmented.");	// Added this note for clarity in V0.2.1
+			if(separateTimesteps[i]) {
+				// New in V0.2.1: CANNY 3D pools its thresholds over the time steps without it
+				tp.append("		Every time step separately segmented.");
+			}else {
+				tp.append("");
+			}
 		}else if ("HYSTERESIS threshold".equals(chosenAlgorithms [i])){
 			tp.append("		Segmentation method:	" + "HYSTERESIS threshold");
 			tp.append("			Low threshold method (hysteresis thresholding):	" + chosenLowAlg [i]);
@@ -6437,7 +6694,8 @@ private void addSettingsBlockToPanel(TextCollector tp, Date startDate, String na
 			}else {
 				tp.append("		Stack processing:	" + chosenStackMethods [i]);
 			}
-			if(separateTimesteps[i]) {	// Added in V0.2.1 for clarity when loading
+			if(separateTimesteps[i]) {
+				// Added in V0.2.1 for clarity when loading
 				tp.append("		Every time step separately segmented.");
 			}else {
 				tp.append("");

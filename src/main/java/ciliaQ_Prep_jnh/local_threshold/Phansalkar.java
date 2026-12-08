@@ -25,9 +25,10 @@ import ij.plugin.filter.RankFilters;
  *    which use a circular mask of the given radius. A square box filter (e.g. via integral images) gives
  *    different results. RankFilters ships with ImageJ, so this adds no dependency.
  *  - MIN-MAX normalisation. Before applying the formula the image is stretched so its minimum maps to 0
- *    and its maximum to 1; for a stack, the caller passes the minimum and maximum of the whole stack, so all
- *    slices share one scale. Dividing by the maximum alone (without subtracting the minimum) only agrees
- *    when the data already starts at zero (see the second surface() overload).
+ *    and its maximum to 1; for a stack, the caller passes the minimum and maximum of the whole stack (or
+ *    of the time step, with "threshold every time step independently"), so all slices share one scale.
+ *    Dividing by the maximum alone (without subtracting the minimum) only agrees when the data already
+ *    starts at zero (see the second surface() overload).
  *  - NORMALISE BY THE IMAGE RANGE, not the data-type range. The range comes from the actual pixel values,
  *    not from the type maximum (e.g. 65535 for 16-bit). Using the type maximum would compress the image
  *    into part of [0,1] and distort the exp(-q*mean) term, which is only meaningful on a true [0,1] range.
@@ -119,6 +120,21 @@ public class Phansalkar {
 		return new double [] { min, max };
 	}
 
+	/** @return { min, max } over the slices of one time step (1-based) of a single-channel stack, as stackRange. */
+	public static double [] frameRange(ImagePlus imp, int frame) {
+		double min = Double.MAX_VALUE, max = -Double.MAX_VALUE;
+		for (int s = 1; s <= imp.getNSlices(); s++) {
+			ImageProcessor p = imp.getStack().getProcessor(imp.getStackIndex(1, s, frame));
+			for (int i = 0; i < p.getWidth() * p.getHeight(); i++) {
+				double v = p.getf(i);
+				if (v < min) min = v;
+				if (v > max) max = v;
+			}
+		}
+		if (min > max) { min = 0.0; max = 1.0; }
+		return new double [] { min, max };
+	}
+	
 	/** @return the maximum value over the whole stack. */
 	public static double stackMax(ImagePlus imp) {
 		return stackRange(imp) [1];

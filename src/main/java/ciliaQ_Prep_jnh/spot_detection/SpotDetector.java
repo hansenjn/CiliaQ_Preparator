@@ -95,7 +95,7 @@ public class SpotDetector {
 
 	/** p10 of the non-zero values of the channel - the "auto" minimum spot intensity. Counted, not listed
 	 *  (CiliaQPrepStatistics.positiveQuantile), so a large stack does not need about 16 bytes per voxel for it. */
-	static double autoMinIntensity(ImagePlus imp) {
+	public static double autoMinIntensity(ImagePlus imp) {
 		return ciliaQ_Prep_jnh.CiliaQPrepStatistics.positiveQuantile(imp, 0.10);
 	}
 
@@ -115,10 +115,13 @@ public class SpotDetector {
 	 * z information, which is why the blur is 3D even though the peak search is not.
 	 */
 	public static Result detect(ImagePlus channelImp, SpotSettings st) {
+		return detect(channelImp, st, st.autoMinIntensity ? autoMinIntensity(channelImp) : st.minIntensity);
+	}
+	
+	/** As detect(channelImp, st), with the minimum spot intensity given, e.g. the automatic one of all time steps. */
+	public static Result detect(ImagePlus channelImp, SpotSettings st, double minInt) {
 		final int W = channelImp.getWidth(), H = channelImp.getHeight(), D = channelImp.getStackSize();
 		float[][] response = dogResponse(channelImp, st);
-
-		double minInt = st.autoMinIntensity ? autoMinIntensity(channelImp) : st.minIntensity;
 
 		ArrayList<Spot> spots = new ArrayList<Spot>();
 		int rejected = 0;
