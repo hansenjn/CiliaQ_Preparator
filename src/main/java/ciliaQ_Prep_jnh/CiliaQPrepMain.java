@@ -275,7 +275,7 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 			+ "New options:\n"
 			+ "  - A median filter as the first preprocessing step\n"
 			+ "  - Stack handling per slice\n"
-			+ "  - Binary output that keeps 0- or NaN-intensity voxels after preprocessing out of the mask\n"
+			+ "  - Binary output that keeps voxels of 0 after preprocessing out of the mask (e.g. a zero background)\n"
 			+ "  - Automatic thresholds from the full 16-bit histogram (advanced setting)\n"
 			+ "\n"
 			+ "Output and macros:\n"
@@ -291,7 +291,10 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 			+ "  - The maximum projection of a 32-bit channel keeps negative values (they were set to 0 before).\n"
 			+ "  - Thresholds per slice, of the maximum projection (default) and of 2D images are as in ImageJ's\n"
 			+ "    Threshold dialog; earlier versions gave one histogram bin lower in ImageJ 1.54g and later.\n"
-			+ "    Voxels that are not a number (NaN) or infinite no longer distort threshold algorithms.\n"
+			+ "    Voxels that are not a number (NaN) or infinite no longer distort threshold algorithms;\n"
+			+ "    voxels that are not a number pass no threshold.\n"
+			+ "  - Canny 3D refuses a channel with voxels that are not a number or infinite: the image is skipped\n"
+			+ "    (before, the Canny-segmentation produced an empty channel in this case).\n"
 			+ "  - Images of one run no longer overwrite each other's outputs (series of open files: _s1, _s2, ...).\n"
 			+ "\n"
 			+ "Help:\n"
@@ -1039,6 +1042,13 @@ public void run(String arg) {
 		   			
 		   			if(chosenAlgorithms [c].equals("CANNY 3D")){
 		   				progress.updateBarText("Segment channel " + channelIDs [c] + " with CANNY 3D ...");
+		   				if(CiliaQPrepStatistics.countNonFinite(tempImp) > 0){
+		   					// New in V0.2.1: see nonFiniteMessage
+		   					progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] + ": "
+		   							+ nonFiniteMessage(tempImp, "Canny 3D cannot compute its edges with them, so the segmented channel would be empty")
+		   							+ "\nThis image was not processed - no output was written.", ProgressReporter.ERROR);
+		   					break running;
+		   				}
 		   				try {
 		   					segmentUsingCanny3D(tempImp, progress, cannySettings [c], procImp, channelIDs [c]); 				   				
 			   			}catch(Exception e) {
@@ -1123,7 +1133,7 @@ public void run(String arg) {
 		   				progress.updateBarText("Segment channel " + channelIDs [c] + " with EXPANSION from seeds ...");
 		   				try {
 		   					procImp = segmentUsingExpansion(tempImp, progress, expansionSettings [c],
-		   							procImp, channelIDs [c], c, c, tp1);
+		   							procImp, channelIDs [c], c, c, task, tp1);
 		   				}catch(SettingsRejectedException e) {
 		   					progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c] + ": "
 		   							+ e.getMessage() + "\nThis image was not processed - no output was written.",
@@ -3294,9 +3304,33 @@ private boolean validateSettings(){
 		 *	a binary output the background becomes foreground too. */
 		if(chosenAlgorithms [c].equals("CUSTOM threshold") && customThr [c] == 0.0){
 			warn("Channel " + channelIDs [c] + ": the CUSTOM threshold is 0, so no voxel is removed.",
-				"Segmentation method is 'CUSTOM threshold' but the threshold is 0. A voxel is removed only if it is"
-				+ "\nbelow the threshold, so every voxel stays - in a binary output the background becomes foreground too."
-				+ "\nDid you mean to enter a threshold value?");
+					"Segmentation method is 'CUSTOM threshold' but the threshold is 0. A voxel is removed only if it is"
+							+ "\nbelow the threshold, so every voxel stays" 
+							+ (zeroStaysBackground ? " (with this style, voxels of 0 after preprocessing stay background)."
+									: " - in a binary output the background becomes foreground too.")
+							+ "\nDid you mean to enter a threshold value?");
+		}
+		
+		/*	The same for the custom values of expansion from seeds: the object extent keeps the voxels at or above its value
+		 *	(dark-line ridge seeds: at or below), and the high intensity cores the voxels at or above theirs. */
+		if(chosenAlgorithms [c].equals(EXPANSION_SEEDS) && expansionSettings [c] != null){
+			ciliaQ_Prep_jnh.expansion.ExpansionSettings es = expansionSettings [c];
+			boolean darkSeeds = ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_RIDGE.equals(es.seedSource) && es.ridge.darkLine;
+			if(es.customValueForLowThreshold() && es.customLowThr == 0.0){
+				warn("Channel " + channelIDs [c] + ": the custom value for the object extent is 0, so the extent holds "
+						+ (darkSeeds ? "only voxels of 0 or below." : "every voxel."),
+					"Expansion from seeds keeps a voxel in the object extent if it is "
+					+ (darkSeeds ? "at or below this value (dark-line ridge seeds), so at 0 only voxels of 0 or below stay."
+						: "at or above this value, so at 0 every voxel stays" + (zeroStaysBackground
+							? " (with this style, voxels of 0 after preprocessing stay background)."
+							: " and the objects grow into the background."))
+					+ "\nDid you mean to enter a value?");
+			}
+			if(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_HIGH.equals(es.seedSource) && es.customValueForSeedThreshold() && es.customSeedThr == 0.0){
+				warn("Channel " + channelIDs [c] + ": the custom seed threshold is 0, so every voxel of the extent is a seed core.",
+					"High intensity cores keep the voxels at or above this value, so at 0 each object of the extent is one"
+					+ "\nseed, and no object is split.\nDid you mean to enter a value?");
+			}
 		}
 
 		// Hysteresis with the low threshold stricter than the high one cannot grow.
@@ -3368,8 +3402,8 @@ private boolean validateSettings(){
 /**
  * For the Divide by Background warning (validateSettings), we notify about what voxels that are not a number
  * or infinite mean for the method and the segmentation style of channel c:
- * 	- FRACTION, PHANSALKAR and ridge detection of dark lines (also as ridge seeds) cannot work with them, so an image that
- * 	  has them is not processed (nonFiniteMessage);
+ * 	- FRACTION, PHANSALKAR, spot detection (also as spot seeds), Canny 3D and ridge detection of dark lines (also as ridge
+ * 	  seeds) cannot work with them, so an image that has them is not processed (nonFiniteMessage);
  * 	- for the other methods it adds nothing: voxels that are not a number pass no threshold (segmentImage) and 
  *    infinite voxels pass every threshold.
  */
@@ -3377,10 +3411,14 @@ private String divideNote(int c){
 	String alg = chosenAlgorithms [c];
 	boolean darkRidge = (RIDGE_DETECTION.equals(alg) && ridgeSettings [c] != null && ridgeSettings [c].darkLine)
 			|| (EXPANSION_SEEDS.equals(alg) && expansionSettings [c] != null && expansionSettings [c].ridge.darkLine
-				&& ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_RIDGE.equals(expansionSettings [c].seedSource));
-	if(darkRidge || ciliaQ_Prep_jnh.fraction_threshold.FractionSettings.isFractionMethod(alg)
-			|| ciliaQ_Prep_jnh.local_threshold.PhansalkarSettings.NAME.equals(alg)){
-		return "\n" + (darkRidge ? "Ridge detection of dark lines" : alg) + " cannot work with such voxels: an image that has"
+			&& ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_RIDGE.equals(expansionSettings [c].seedSource));
+	boolean spotSeeds = EXPANSION_SEEDS.equals(alg) && expansionSettings [c] != null
+			&& ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_SPOT.equals(expansionSettings [c].seedSource);
+	if(darkRidge || spotSeeds || ciliaQ_Prep_jnh.fraction_threshold.FractionSettings.isFractionMethod(alg)
+			|| ciliaQ_Prep_jnh.local_threshold.PhansalkarSettings.NAME.equals(alg)
+			|| SPOT_DETECTION.equals(alg) || "CANNY 3D".equals(alg)){
+		return "\n" + (darkRidge ? "Ridge detection of dark lines" : spotSeeds ? "Expansion with spot seeds" : alg)
+				+ " cannot work with such voxels: an image that has"
 				+ " them is not processed. Try other preprocessing, e.g. Subtract Background.";
 	}
 	return "";
@@ -3627,9 +3665,10 @@ private void readRidgeMacro(String options, String key, ciliaQ_Prep_jnh.ridge_de
  * Choices match exactly first, then as a unique abbreviation, then the same two ignoring case. Flags are also read as
  * key=true and key=false. An unknown choice or flag value is reported as a macro warning and read as its default.
  * 
- * Since every option string is logged and every problem is reported, the log and the report show what a hand-written
- * or LLM-written macro actually ran. For example, a misspelled "c1-method=[Otzu]" shows up as a warning, not only as an
- * unexpected image.
+ * Since every option string is logged and every value that cannot be read is reported, the log and the report show what
+ * a hand-written or LLM-written macro actually ran. For example, a misspelled "c1-method=[Otzu]" shows up as a warning,
+ * not only as an unexpected image. A misspelled key (e.g. "c1-mehtod=[Otsu]") is not recognised as a key and gets no
+ * warning; its setting keeps the default, and only the logged option string shows it.
  * 
  * Mirrors CiliaQMain.readSettingsFromMacroString.
  *
@@ -3770,8 +3809,19 @@ private boolean readSettingsFromMacroString(String options){
 					fractionSettings [c].tileSize));
 			fractionSettings [c].bgPercentile = macroDouble(options, p + "fraction-bg-percentile",
 					fractionSettings [c].bgPercentile);
-			fractionSettings [c].signalPercentileGlobal = macroDouble(options,
-					p + "fraction-signal-percentile", fractionSettings [c].signalPercentileGlobal);
+			if(ciliaQ_Prep_jnh.fraction_threshold.FractionSettings.LOCAL.equals(chosenAlgorithms [c])){
+				/*	LOCAL FRACTION floors its surface at the global threshold, which takes the global signal percentile.
+				 *	Its dialog does not offer that percentile and its settings file does not record it, so a macro cannot
+				 *	set it either: a value read here would make a run that its own settings file does not reproduce. */
+				if(macroValue(options, p + "fraction-signal-percentile") != null){
+					addMacroWarning("'" + p + "fraction-signal-percentile' is not used by LOCAL FRACTION: its lower bound keeps"
+							+ " the signal percentile " + Numbers.exact(fractionSettings [c].signalPercentileGlobal, 2)
+							+ " (LOCAL FRACTION offers no setting for it); the tiles take '" + p + "fraction-signal-percentile-local'");
+				}
+			}else{
+				fractionSettings [c].signalPercentileGlobal = macroDouble(options,
+						p + "fraction-signal-percentile", fractionSettings [c].signalPercentileGlobal);
+			}
 			fractionSettings [c].signalPercentileLocal = macroDouble(options,
 					p + "fraction-signal-percentile-local", fractionSettings [c].signalPercentileLocal);
 		}else if(chosenAlgorithms [c].equals(EXPANSION_SEEDS)){
@@ -4673,15 +4723,23 @@ private void reportMaskMetrics(ImagePlus procImp, ImagePlus origImp, TextCollect
 
 		/*	
 		 * V0.2.1
-		 * Alert about problems with thresholding methods (if any)
-		 * Give out one warning per channel.
+		 * Alert about problems with thresholding methods (if any).
+		 * Produce one warning per channel.
+		 * CANNY 3D is not counted as a threshold method here: its thresholds act on its edge filter, not on the
+		 * channel's intensities, so the notes below would name the wrong cause; an empty channel gets its own note.
 		 * */
+		boolean canny = "CANNY 3D".equals(chosenAlgorithms [c]);
 		boolean thresholdMethod = !(RIDGE_DETECTION.equals(chosenAlgorithms [c])
 				|| SPOT_DETECTION.equals(chosenAlgorithms [c])
 				|| EXPANSION_SEEDS.equals(chosenAlgorithms [c])
+				|| canny
 				|| notSegmented [c]);	// not segmented (no signal): no threshold was computed
 		long zeroBackground = total - origNonZero;
-		if(!thresholdMethod){
+		if(canny && fg == 0 && !notSegmented [c]){
+			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelIDs [c]
+				+ ": no voxel passed the Canny 3D thresholds, so the segmented channel is empty.",
+				ProgressReporter.NOTIFICATION);
+		}else if(!thresholdMethod){
 			// nothing to say about a threshold
 		}else if(fg == 0){
 			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ": the threshold for channel "
@@ -4819,7 +4877,13 @@ private void applyMedianFilter(ImagePlus imp, double radius){
 private void segmentUsingSpotDetection(ImagePlus channelImp, ProgressReporter progress,
 		ciliaQ_Prep_jnh.spot_detection.SpotSettings ss, ImagePlus writeImp, int channelWriteImp,
 		TextCollector tp1) throws Exception {
-
+	
+	/*	The difference-of-Gaussians filter spreads every NaN or infinite voxel over its kernel, and the maxima at the rims
+	 *	of these areas look like spots: 3 % NaN in background gave 49 spots instead of 2. */
+	if(CiliaQPrepStatistics.countNonFinite(channelImp) > 0)
+		throw new SettingsRejectedException(nonFiniteMessage(channelImp, "Spot detection filters the channel with Gaussian"
+				+ " kernels, which spread these voxels and make false spots next to them"));
+	
 	tp1.append("Spot detection for channel " + channelWriteImp);
 	tp1.append(ss.report().replaceAll("\n$", ""));
 
@@ -4951,8 +5015,8 @@ private void deriveSeedRidge(ciliaQ_Prep_jnh.ridge_detection.RidgeSettings rs, I
  */
 private ImagePlus segmentUsingExpansion(ImagePlus channelImp, ProgressReporter progress,
 		ciliaQ_Prep_jnh.expansion.ExpansionSettings es, ImagePlus writeImp, int channelWriteImp,
-		int channelIndex, int channelArrayIndex, TextCollector tp1) throws Exception {
-
+		int channelIndex, int channelArrayIndex, int task, TextCollector tp1) throws Exception {
+	
 	tp1.append("Expansion from seeds for channel " + channelWriteImp);
 	tp1.append(es.report().replaceAll("\n$", ""));
 
@@ -4980,6 +5044,10 @@ private ImagePlus segmentUsingExpansion(ImagePlus channelImp, ProgressReporter p
 		// New in V0.2.1, as for ridge detection of dark lines
 		throw new SettingsRejectedException(nonFiniteMessage(channelImp, "For dark-line ridge seeds the channel is inverted,"
 				+ " and these voxels would hide every line"));
+	if(es.seedSource.equals(ciliaQ_Prep_jnh.expansion.ExpansionSettings.SEED_SPOT) && CiliaQPrepStatistics.countNonFinite(channelImp) > 0)
+		// as for spot detection (segmentUsingSpotDetection)
+		throw new SettingsRejectedException(nonFiniteMessage(channelImp, "Spot seeds are found with Gaussian filters, which"
+				+ " spread these voxels and make false seeds next to them"));
 	
 	ImagePlus extentImp = channelImp;
 	if (seedDark) {
@@ -4994,7 +5062,7 @@ private ImagePlus segmentUsingExpansion(ImagePlus channelImp, ProgressReporter p
 	 */
 	try {
 		return expandFromSeeds(extentImp, channelImp, seedDark, progress, es, writeImp, channelWriteImp, channelIndex,
-				channelArrayIndex, tp1);
+				channelArrayIndex, task, tp1);
 	} finally {
 		if (extentImp != channelImp) {
 			extentImp.changes = false;
@@ -5022,11 +5090,12 @@ private ImagePlus segmentUsingExpansion(ImagePlus channelImp, ProgressReporter p
  * @param origImp	the channel itself, from which the ridge seeds' values are derived (other seed sources: the same
  * 					image as channelImp)
  * @param seedDark	ridge seeds of dark lines
+ * @param task	the task (image) index, for the notes on time steps without signal (flatParts)
  * @return writeImp; the labels are kept as pending and written after all channels are segmented
  */
 private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boolean seedDark, ProgressReporter progress,
 		ciliaQ_Prep_jnh.expansion.ExpansionSettings es, ImagePlus writeImp, int channelWriteImp,
-		int channelIndex, int channelArrayIndex, TextCollector tp1) throws Exception {
+		int channelIndex, int channelArrayIndex, int task, TextCollector tp1) throws Exception {
 	/*
 	 * The two thresholds go through getThresholds, so they honour the SAME stack-processing choice
 	 * (whole stack histogram / maximum projection / per slice) and the same separate-time-steps choice
@@ -5037,12 +5106,12 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 	if(es.customValueForLowThreshold()){
 		lowThr = new double [nFrames];
 		/*	Dark-line ridge seeds: the extent is found in the inverted copy (stack maximum - value), but a threshold typed by
-		 *	hand is a raw intensity, as the user reads it off the channel in Fiji. Since the copy keeps the voxels above its
-		 *	threshold (SeededGrowth.mask: >), the typed value is inverted the same way. The copy then keeps the voxels above
-		 *	maximum - typed value, which are the channel's voxels below the typed value:
-		 *		- dark-line seeds keep the voxels below the typed value;
-		 *		- bright seeds keep the voxels above it;
-		 *		- the typed value itself is left out in both.
+		 *	hand is a raw intensity, as the user reads it off the channel in Fiji. Since the copy keeps the voxels at or above
+		 *	its threshold (SeededGrowth.mask: >=), the typed value is inverted the same way. The copy then keeps the voxels at
+		 *	or above maximum - typed value, which are the channel's voxels at or below the typed value:
+		 *		- dark-line seeds keep the voxels at or below the typed value;
+		 *		- bright seeds keep the voxels at or above it, as CUSTOM threshold does;
+		 *		- the typed value itself is kept in both.
 		 */
 		Arrays.fill(lowThr, seedDark ? stackMaximum(origImp) - es.customLowThr : es.customLowThr);
 	}else{
@@ -5059,6 +5128,16 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 			seedThr = getThresholds(channelImp,
 					stackMethodForStackWideMethod(chosenStackMethods [channelArrayIndex]),
 					es.seedThrAlgorithm, separateTimesteps [channelArrayIndex], progress);
+		}
+	}
+	
+	/*	A time step with its own threshold but without signal gets no threshold (+Infinity) and stays empty, as with every
+	 *	other threshold (flatParts): since the extent keeps the voxels at or above its threshold, a time step of one value
+	 *	would otherwise become one object. Custom values have one per time step, so they are checked per time step too. */
+	boolean [][] flatLow = flatParts(channelImp, lowThr.length, 1, channelWriteImp, task, progress);
+	for(int t = 0; t < lowThr.length; t++){
+		if(flatLow [t][0]) {
+			lowThr [t] = Double.POSITIVE_INFINITY;
 		}
 	}
 
@@ -5125,7 +5204,37 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 				new ciliaQ_Prep_jnh.expansion.SeededGrowth(W, H, D);
 
 		double low = lowThr [lowThr.length == 1 ? 0 : t];
+		if(low == Double.POSITIVE_INFINITY){
+			// no signal in this time step (flatParts) or no voxel with a value: nothing is segmented there
+			labelsPerFrame [t] = new int [W * H * D];
+			if(nFrames > 1)	{
+				tp1.append("	Frame " + (t+1));
+			}
+			tp1.append("		Threshold for the object extent	" + df3.format(low));
+			tp1.append("		Objects in the label image	0");
+			selectedImp.changes = false;
+			selectedImp.close();
+			continue;
+		}
 		boolean [] mask = sg.mask(selectedImp, low);
+		if(zeroStaysBackground){
+			/*	The third style: voxels of 0 after preprocessing stay background, as with every other threshold
+			 *	(staysBackground). They pass only a threshold at or below 0, e.g. a custom value of 0. For dark-line ridge
+			 *	seeds, the values are those of the channel, not of its inverted copy. */
+			ImagePlus valueFrame = seedDark ? getSelectedTimepoints(origImp, t+1, t+1, false) : selectedImp;
+			for(int z = 0; z < D; z++){
+				ij.process.ImageProcessor plane = valueFrame.getStack().getProcessor(z+1);
+				for(int i = 0; i < W * H; i++){
+					if(staysBackground(plane.getf(i))) {
+						mask [z * W * H + i] = false;
+					}
+				}
+			}
+			if(valueFrame != selectedImp){
+				valueFrame.changes = false;
+				valueFrame.close();
+			}
+		}
 
 		int [] seeds;
 		if(seedRidge){
@@ -5269,8 +5378,9 @@ private static double stackMaximum(ImagePlus imp){
 
 /**
  * The error for a method that cannot work on a channel with NaN/Infinite voxels (CiliaQPrepStatistics.countNonFinite): FRACTION and
- * PHANSALKAR, whose threshold would become infinite or not a number, and dark lines, whose inverted copy would be
- * blank. The third segmentation style does not help here, since it acts only when the threshold is applied.
+ * PHANSALKAR, whose threshold would become infinite or not a number, dark lines, whose inverted copy would be
+ * blank, spot detection and spot seeds, whose filters spread them into false spots, and Canny 3D, whose edges they
+ * break. The third segmentation style does not help here, since it acts only when the threshold is applied.
  * 
  * New in V0.2.1
  */
@@ -5675,7 +5785,7 @@ private void segmentUsingCanny3D(ImagePlus channelImp, ProgressReporter progress
 						writeImp.getStack().setVoxel(x, y, indexWriteImp, 0.0);
 					}else{
 						/*	New V0.2.1: counted here so that the zero-intensity loss warning
-						 *	fires for CANNY 3D. */
+						 *	fires for CANNY 3D. Infinite voxels do not reach it: CANNY 3D refuses a channel that has them. */
 
 						countSegmentedVoxel(writeImp, x, y, indexWriteImp, channelImp.getStack().getVoxel(x, y, indexChannelImp));
 						if(!keepIntensities){

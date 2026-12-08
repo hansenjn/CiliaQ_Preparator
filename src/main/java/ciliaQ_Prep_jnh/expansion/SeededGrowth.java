@@ -12,7 +12,7 @@ import ij.process.ImageProcessor;
  * ONE growth engine, and the seed source is the user's choice: high-threshold cores,
  * spot maxima or ridge lines.
  *
- * Seeds (choice)  ->  competitive growth inside (v > low)  ->  LABEL image
+ * Seeds (choice)  ->  competitive growth inside (v >= low)  ->  LABEL image
  * 
  * Seeds offered: high-threshold cores  |  spot maxima  |  ridge lines
  *
@@ -68,7 +68,8 @@ public class SeededGrowth {
 
 	// mask ------------------------------------------------------------------
 
-	/** @return v > low for every voxel of the given channel stack. */
+	/** @return v >= low for every voxel of the given channel stack: at or above the threshold
+ 				(a voxel that is not a number is never kept). */
 	public boolean [] mask(ImagePlus channelImp, double low) {
 		// initialize one flag per voxel, false = background, n = number of voxels in the image
 	    boolean [] m = new boolean [n];
@@ -78,7 +79,7 @@ public class SeededGrowth {
 	        ImageProcessor p = channelImp.getStack().getProcessor(z + 1);   // the 2D plane at depth z
 	        int off = z * width * height;                           		// where this slice starts in the flat array
 	        for (int i = 0; i < width * height; i++) {              		// iterating over every pixel of the slice
-	            if (p.getf(i) > low) m[off + i] = true;             		// above the low threshold -> part of the object extent
+	            if (p.getf(i) >= low) m[off + i] = true;             		// at or above the low threshold -> part of the object extent
 	        }
 	    }
 	    return m;
@@ -87,7 +88,7 @@ public class SeededGrowth {
 	// seed sources ------------------------------------------------------------------
 
 	/**
-	 * Seeds = connected components of (v > seedThr) inside a mask.
+	 * Seeds = connected components of (v >= seedThr) inside a mask.
 	 */
 	public int [] seedsFromHighThreshold(ImagePlus channelImp, boolean [] mask, double seedThr) {
 		boolean [] core = new boolean [n]; // voxels bright enough to be a seed
@@ -95,7 +96,7 @@ public class SeededGrowth {
 			ImageProcessor p = channelImp.getStack().getProcessor(z + 1);
 			int off = z * width * height;
 			for (int i = 0; i < width * height; i++) {
-				if (mask[off + i] && p.getf(i) > seedThr) core[off + i] = true;	// inside the extent AND above the higher seed threshold
+				if (mask[off + i] && p.getf(i) >= seedThr) core[off + i] = true;	// inside the extent AND at or above the seed threshold
 			}
 		}
 		
