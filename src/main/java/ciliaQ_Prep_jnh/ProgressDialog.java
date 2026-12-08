@@ -37,6 +37,13 @@ public class ProgressDialog extends javax.swing.JFrame implements ActionListener
 	private LinkedList<Integer> notificationTasks = new LinkedList<>(),
 			notificationTypes = new LinkedList<>();	// New V0.2.1: per message, see getNotes
 	
+	/*	New V0.2.1: notes come from the worker thread and from the event thread (the ridge detection's watchdog is a
+	 *	Swing Timer). notesLock guards the three lists above, uiLock serializes the window updates (forceUIUpdate). Not
+	 *	the window itself (synchronized methods): AWT locks a window too (e.g. addComponentListener during a focus
+	 *	change, while it holds its tree lock), so a note posted then, which updates the window, waited for AWT and AWT
+	 *	for the note, and Fiji froze. Both locks are taken before AWT's, never while AWT holds its tree lock. */
+	private final Object notesLock = new Object(), uiLock = new Object();
+	
 	public boolean notificationsAvailable = false, errorsAvailable = false;
 	int task, tasks;
 	
@@ -49,7 +56,7 @@ public class ProgressDialog extends javax.swing.JFrame implements ActionListener
 	
 	// Cache for UI updates to reduce frequency
 	private long lastUIUpdate = 0;
-	private boolean notificationUpdatePending = false;	// For tracking if notifications need updating
+	private volatile boolean notificationUpdatePending = false;	// For tracking if notifications need updating (two threads, see notesLock)
 	private static final long UI_UPDATE_INTERVAL_MS = 1000; // Update UI max every 1000 ms
 
 	private long startTime = 0;
@@ -329,16 +336,18 @@ public class ProgressDialog extends javax.swing.JFrame implements ActionListener
 	}
 	
 	// New in v0.2.1 - throttle messages for speed up during heavy logging
-	public synchronized void notifyMessage(String message, int type){	// V0.2.1: synchronized, see getNotes
+	public void notifyMessage(String message, int type){
 		message = ProgressReporter.withTask(message, task, tasks);		// V0.2.1: every message names its task
 		if(type == ProgressReporter.ERROR){
 			errorsAvailable = true;
 		}else if(type == ProgressReporter.NOTIFICATION){
 			notificationsAvailable = true;
 		}
-		notifications.addFirst(message);
-		notificationTasks.addFirst(task);	// New V0.2.1
-		notificationTypes.addFirst(type);	// New V0.2.1
+		synchronized(notesLock){	// the lists only synchronized: the window is updated outside the lock (see notesLock)
+			notifications.addFirst(message);
+			notificationTasks.addFirst(task);	// New V0.2.1
+			notificationTypes.addFirst(type);	// New V0.2.1
+		}
 		scheduleNotificationUpdate();
 		if(type != ProgressReporter.LOG) {
 			// never throttle errors and notes: shortly after an update, a note would wait for the next one,
@@ -349,17 +358,19 @@ public class ProgressDialog extends javax.swing.JFrame implements ActionListener
 	
 	/**
 	 * New V0.2.1: see ProgressReporter.getNotes. The lists hold the newest message first, so they are read from the back.
-	 * synchronized: the ridge detection's watchdog reports from its own thread.
+	 * notesLock: the ridge detection's watchdog reports from the event thread (see notesLock).
 	 */
-	public synchronized java.util.List<String> getNotes(int task){
+	public java.util.List<String> getNotes(int task){
 		java.util.ArrayList<String> notes = new java.util.ArrayList<String>();
-		java.util.Iterator<String> m = notifications.descendingIterator();
-		java.util.Iterator<Integer> t = notificationTasks.descendingIterator(), y = notificationTypes.descendingIterator();
-		while(m.hasNext()){
-			String message = m.next();
-			int messageTask = t.next(), type = y.next();
-			if(messageTask != task || type == ProgressReporter.LOG)	continue;
-			notes.add((type == ProgressReporter.ERROR ? "ERROR" : "NOTE") + "	" + message);
+		synchronized(notesLock){
+			java.util.Iterator<String> m = notifications.descendingIterator();
+			java.util.Iterator<Integer> t = notificationTasks.descendingIterator(), y = notificationTypes.descendingIterator();
+			while(m.hasNext()){
+				String message = m.next();
+				int messageTask = t.next(), type = y.next();
+				if(messageTask != task || type == ProgressReporter.LOG)	continue;
+				notes.add((type == ProgressReporter.ERROR ? "ERROR" : "NOTE") + "	" + message);
+			}
 		}
 		return notes;
 	}
@@ -412,8 +423,13 @@ public class ProgressDialog extends javax.swing.JFrame implements ActionListener
 	}
 	
 	private void updateNotificationsList() {
-		ListeBottom.setListData(notifications.toArray(new String[0]));
-		notificationUpdatePending = false;
+		notificationUpdatePending = false;	// first: a note added during the copy schedules the next update
+		String [] all;
+		synchronized(notesLock){
+			// a copy, so that a note of another thread cannot change the list while it is read
+			all = notifications.toArray(new String[0]);
+		}
+		ListeBottom.setListData(all);
 	}
 
 	// Mark that notifications need updating
@@ -431,16 +447,19 @@ public class ProgressDialog extends javax.swing.JFrame implements ActionListener
 	}
 
 	private void forceUIUpdate() {
-		try {
-			// Update notifications list only if there are pending updates
-			if(notificationUpdatePending) {
-				updateNotificationsList();
+		synchronized(uiLock){	// New V0.2.1: one thread at a time (see notesLock)
+			try {
+				// Update notifications list only if there are pending updates
+				if(notificationUpdatePending) {
+					updateNotificationsList();
+				}
+				updateTimeDisplay();
+				bgPanel.revalidate();	// not updateUI(): that reinstalls the look and feel, from the worker thread, while the event thread may paint the panel (NullPointerException in SynthLookAndFeel.paintRegion)
+				bgPanel.repaint();
+				lastUIUpdate = System.currentTimeMillis();
+			} catch(Exception e) {
+				// Ignore UI update errors
 			}
-			updateTimeDisplay();
-			bgPanel.updateUI();
-			lastUIUpdate = System.currentTimeMillis();
-		} catch(Exception e) {
-			// Ignore UI update errors
 		}
 	}
 }

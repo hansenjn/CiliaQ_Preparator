@@ -313,7 +313,7 @@ public class CiliaQPrepMain implements PlugIn, Measurements {
 		if(!whatsNewDue(Prefs.get(WHATS_NEW_PREF, null)))	return;
 		GenericDialog gd = new GenericDialog(PLUGIN_NAME + " v" + PLUGIN_VERSION + " - What's new");
 		gd.setInsets(0,0,0);	gd.addMessage("What's new in " + PLUGIN_NAME + " v" + PLUGIN_VERSION, HEADING_FONT);
-		gd.setInsets(5,0,0);	gd.addTextAreas(WHATS_NEW_TEXT, null, WHATS_NEW_TEXT.split("\n").length, 105);	// one row per line: the text area has no scroll bar
+		gd.setInsets(5,0,0);	gd.addTextAreas(WHATS_NEW_TEXT + "SCROLLBARS_BOTH", null, 22, 80);	// both scroll bars (GenericDialog strips the word)
 		gd.getTextArea1().setEditable(false);
 		gd.setInsets(5,0,0);	gd.addMessage("All changes, and how to install another version: Click 'Release notes' button below.", INSTRUCTIONS_FONT);
 		gd.setInsets(5,0,0);	gd.addCheckbox("Do not show this again until the next update", false);
@@ -4866,9 +4866,9 @@ private void reportMaskMetrics(ImagePlus procImp, ImagePlus origImp, TextCollect
 				ProgressReporter.NOTIFICATION);
 		}else if(keptNonZero == origNonZero && zeroBackground == 0){
 			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ": the threshold for channel "
-				+ channelIDs [c] + " removed 0 voxels - every voxel of the input passed it,"
-				+ " so the segmented channel is identical to the unsegmented one."
-				+ " The threshold is at or below the lowest intensity.",
+					+ channelIDs [c] + " removed 0 voxels - every voxel of the input passed it,"
+					+ " so nothing was separated."
+					+ " The threshold is at or below the lowest intensity.",
 				ProgressReporter.NOTIFICATION);
 		}else if(keptNonZero == origNonZero && fg == total){
 			/*	Binary output with a threshold at or below 0: the zero background passes too (a voxel is removed only
@@ -5283,6 +5283,30 @@ private ImagePlus expandFromSeeds(ImagePlus channelImp, ImagePlus origImp, boole
 	for(int t = 0; t < lowThr.length; t++){
 		if(flatLow [t][0]) {
 			lowThr [t] = Double.POSITIVE_INFINITY;
+		}
+	}
+
+	/*	The seed cores are the voxels at or above the seed threshold, the extent those at or above its threshold: with a
+	 *	seed threshold at or below the extent's, every voxel of the extent is a core, so every object is one seed and none
+	 *	is split. Said once per channel, as for an inverted hysteresis pair (warnOnHysteresisThresholdOrder). */
+	if(seedThr != null){
+		String atOrBelow = "";
+		int affected = 0;
+		for(int t = 0; t < lowThr.length; t++){
+			double s = seedThr [seedThr.length == 1 ? 0 : t];
+			if(lowThr [t] != Double.POSITIVE_INFINITY && !(s > lowThr [t])){	// also NaN
+				affected++;
+				if(affected <= 3){
+					atOrBelow += (atOrBelow.isEmpty() ? "" : ", ") + (lowThr.length > 1 ? "time step " + (t+1) + ": " : "")
+						+ "seed " + df3.format(s) + " <= extent " + df3.format(lowThr [t]);
+				}
+			}
+		}
+		if(affected > 0){
+			progress.notifyMessage("Task " + (task+1) + "/" + tasks + ", channel " + channelWriteImp
+				+ ": the seed threshold is not above the extent threshold (" + atOrBelow
+				+ (affected > 3 ? ", and " + (affected - 3) + " more time step(s)" : "") + "), so every voxel of the extent"
+				+ " is a seed core and no object is split. Choose a stricter seed threshold.", ProgressReporter.NOTIFICATION);
 		}
 	}
 
