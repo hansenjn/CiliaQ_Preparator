@@ -3727,8 +3727,9 @@ private void readRidgeMacro(String options, String key, ciliaQ_Prep_jnh.ridge_de
 	rs.copyReach = macroDouble(options, key + "copy-reach", rs.copyReach);
 	rs.kinkRule = macroFlag(options, key + "kink-rule");
 	rs.kinkAngle = macroDouble(options, key + "kink-angle", rs.kinkAngle);
-	rs.branchRule = !macroFlag(options, key + "no-branch-rule");
+	rs.branchRule = macroFlag(options, key + "branch-rule");
 	String spTok = macroValue(options, key + "short-pieces"); // join, drop or apart
+
 	if (spTok != null) {
 		String sp = ciliaQ_Prep_jnh.ridge_detection.RidgeSettings.shortPiecesFromToken(spTok);
 		if (sp != null)
@@ -4039,8 +4040,8 @@ private String recordRidge(String key, ciliaQ_Prep_jnh.ridge_detection.RidgeSett
 	if (rs.kinkRule)
 		s += key + "kink-rule ";
 	s += key + "kink-angle=" + Numbers.exact(rs.kinkAngle, 3) + " ";
-	if (!rs.branchRule)
-		s += key + "no-branch-rule ";
+	if (rs.branchRule)
+		s += key + "branch-rule ";
 	s += key + "short-pieces=" + rs.shortPiecesToken() + " ";
 	if (rs.crossingRule)
 		s += key + "crossing-rule ";

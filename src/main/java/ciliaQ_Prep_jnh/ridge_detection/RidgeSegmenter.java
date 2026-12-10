@@ -226,8 +226,8 @@ public class RidgeSegmenter {
 	 * Details:
 	 *  - the clean-up rules run per plane (RidgeCleanup); the pairs they keep apart are never joined, and the joins through z
 	 *    are made best first (largest overlap first), since the order matters once some joins are refused;
-	 *  - last, short pieces next to a filament are joined to it or dropped;
-	 *  - the minimum and the maximum length apply to the finished object, measured on its projection (length: the longest
+	 *  - then short pieces next to a filament are joined to it or dropped;
+	 *  - last, the minimum and the maximum length apply to the finished object, measured on its projection (length: the longest
 	 *    path through its line positions in xy, so a filament seen in several planes counts once); per plane Steger keeps
 	 *    pieces of 2 px and more, of any length, so the short in-focus pieces of a tilted filament are not lost and a
 	 *    filament longer than the maximum is removed as a whole.
@@ -347,7 +347,7 @@ public class RidgeSegmenter {
 		for (Map.Entry<Long, Integer> e : order)
 			join(parent, hard, soft, (int) (e.getKey() >>> 32), (int) (e.getKey() & 0xffffffffL));
 
-		// step 6, last: short pieces next to a filament, joined or dropped
+		// step 6: short pieces next to a filament, joined or dropped; the minimum length acts after it
 		Set<Integer> dropped = shortPieces(parent, hard, soft, linesZ, offset, D, rs);
 
 		// minimum and maximum length on the object, measured on its line positions in xy
@@ -407,11 +407,7 @@ public class RidgeSegmenter {
 					ps.add(new float[] { L[0][i], L[1][i], 0f });
 			}
 		}
-		Set<Integer> kept = new HashSet<Integer>(); // the objects the minimum length keeps: only these take pieces
-		for (Map.Entry<Integer, Set<Long>> e : xyByObject(p, linesZ, offset, D).entrySet())
-			if (length(e.getValue()) >= rs.minLength)
-				kept.add(e.getKey());
-		for (Map.Entry<Integer, Integer> e : RidgeShortPieces.find(obj, kept, rs.lineWidth, 0).entrySet()) {
+		for (Map.Entry<Integer, Integer> e : RidgeShortPieces.find(obj, rs.lineWidth, 0).entrySet()) {
 			if (mode == RidgeShortPieces.DROP) {
 				dropped.add(e.getKey());
 				continue;

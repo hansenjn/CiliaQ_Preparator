@@ -9,10 +9,9 @@ import java.util.TreeMap;
 /**
  * CiliaQ Preparator - step 6 of the ridge clean-up: short pieces next to a filament (RIDGE DETECTION).
  *
- * Runs last, on the finished objects (after all joins). An object A is a SHORT PIECE of an object B when
+ * Runs on the finished objects (after all joins), before the minimum length, which acts last on the objects as they
+ * are then. An object A is a SHORT PIECE of an object B when
  *  - A comes within NEAR line widths of B (the nearest pair of their points),
- *  - B passes the minimum length, so it is kept on its own (a join never makes a new object out of two pieces that the
- *    minimum length would both remove),
  *  - B reaches at least LEN line widths from that nearest point of B (two short pieces side by side are left alone),
  *  - B is the nearest such object (a small piece beside another small piece at a tip still joins the filament), and
  *  - A reaches less than LEN line widths from that point.
@@ -43,12 +42,11 @@ final class RidgeShortPieces {
 
 	/**
 	 * @param obj object id -> its points {x, y, z}; iterated in ascending id
-	 * @param kept the objects that pass the minimum length: only these can take a piece
 	 * @param w the line width (px)
 	 * @param zTol z difference (in xy pixel units) that does not count
 	 * @return piece id -> id of the object it is a piece of
 	 */
-	static TreeMap<Integer, Integer> find(TreeMap<Integer, List<float[]>> obj, java.util.Set<Integer> kept, double w, double zTol) {
+	static TreeMap<Integer, Integer> find(TreeMap<Integer, List<float[]>> obj, double w, double zTol) {
 		final double lim = LEN * w, near = NEAR * w, cell = Math.max(1.0, near);
 		Map<Long, List<int[]>> grid = new HashMap<Long, List<int[]>>(); // cell -> {object id, point index}
 		for (Map.Entry<Integer, List<float[]>> e : obj.entrySet()) {
@@ -62,7 +60,7 @@ final class RidgeShortPieces {
 			List<float[]> A = e.getValue();
 			if (!couldBePiece(A, lim))
 				continue;
-			int b = pieceOf(e.getKey(), A, obj, kept, grid, near, lim, zTol, cell);
+			int b = pieceOf(e.getKey(), A, obj, grid, near, lim, zTol, cell);
 			if (b >= 0)
 				pieces.put(e.getKey(), b);
 		}
@@ -70,12 +68,12 @@ final class RidgeShortPieces {
 	}
 
 	/**
-	 * The object A is a piece of: of the kept objects within near of A, the nearest one that reaches at least lim from the
+	 * The object A is a piece of: of the other objects within near of A, the nearest one that reaches at least lim from the
 	 * point where A comes nearest to it, if A reaches less than lim from that point; else -1. Several small pieces at one
 	 * tip therefore each join the filament, not each other.
 	 */
-	static int pieceOf(int id, List<float[]> A, Map<Integer, List<float[]>> obj, java.util.Set<Integer> kept,
-			Map<Long, List<int[]>> grid, double near, double lim, double zTol, double cell) {
+	static int pieceOf(int id, List<float[]> A, Map<Integer, List<float[]>> obj, Map<Long, List<int[]>> grid,
+			double near, double lim, double zTol, double cell) {
 		TreeMap<Integer, Object[]> nearest = new TreeMap<Integer, Object[]>(); // other object -> {distance, its nearest
 																				// point}
 		for (float[] p : A) {
@@ -86,7 +84,7 @@ final class RidgeShortPieces {
 					if (c == null)
 						continue;
 					for (int[] r : c) {
-						if (r[0] == id || !kept.contains(r[0]))
+						if (r[0] == id)
 							continue;
 						float[] o = obj.get(r[0]).get(r[1]);
 						double d = dist(p, o, zTol);

@@ -48,18 +48,29 @@ import ij.process.ImageProcessor;
  *  4. CLEAN-UP RULES (RidgeCleanup) on the kept stretches of each plane: pairs of lines that may never be joined.
  *  5. JOINING. Consecutive points of a line, and points in neighbouring planes that are aligned and lie within a
  *     line width (plus one plane step) of each other at their fitted depths - best first (closest, best aligned).
- *     All detections are joined, kept or not; only the kept points are painted and measured.
+ *     All detections are joined, kept or not (the kept stretches of a tilted filament lie in different planes and
+ *     are connected by its out-of-focus traces), in three rounds: links between kept points, then links from a kept
+ *     point to one that is not kept, last links between points that are not kept. So each out-of-focus trace joins
+ *     the kept filament it lies along; joined first, a trace took the side of the first kept stretch it reached,
+ *     and a rule pair there kept the trace, and the far stretches linked through it, apart from its filament (a
+ *     straight segment across the background in step 7). Only the kept points are painted and measured.
+ *     In-focus only, after the short-piece rule: a filament lying on another one for a stretch is cut in two by
+ *     the rule pairs at both ends of that stretch; two such parts that continue each other in a straight line
+ *     along the other filament are joined (continueThroughShared).
  *  6. 3D only: Steger runs without overlap resolution here, so lines are cut at junctions. Where a filament crosses
  *     another at a different depth, the 2D resolution of one plane may pair the branches differently from the next.
  *     Instead, junctions of all planes that lie together form a crossing site; links through z are not trusted in its
- *     zone; every track ending at a site is measured outside the zone and the endings are paired for the whole stack
- *     (the straightest continuation, bend at most 60 deg). A track passing through a site is kept apart from the other
- *     long tracks there; permissive links then join everything else that is not known to differ.
+ *     zone; every track ending at a site is measured outside the zone and the endings are paired for the whole stack,
+ *     the best pair first (the straightest continuation, bend at most 60 deg; the arms on average less than 2 line
+ *     widths off each other's line, 1 line width when bent by 40 deg or more). A track passing through a site is kept
+ *     apart from the other long tracks there; permissive links then join everything else that is not known to differ.
  *     Two filaments running side by side into one ridge are traced apart at fine scale (the tracer). The branch and
  *     crossing rules read each plane as 2D does (Steger with overlap resolution) and do not bind the pairing at junctions.
- *  7. OBJECTS. The minimum length applies to the 3D object (kept points, plus its z extent beyond one plane). Each kept
- *     point is painted with the filament's physical size (1 px in xy, 1 px / (voxel depth / pixel width) planes in z),
- *     and the 26-connected pieces of one object are joined by straight segments.
+ *  7. OBJECTS. The minimum length applies last, to the 3D object (kept points, plus its z extent beyond one plane).
+ *     Each kept point is painted with the filament's physical size (1 px in xy, 1 px / (voxel depth / pixel width)
+ *     planes in z), and the 26-connected pieces of one object are joined by straight segments where no other
+ *     filament lies between them. Where one does (e.g. a filament meeting another one's side at the same depth), the
+ *     label stays in pieces; CiliaQ's join gap joins pieces of one label.
  *
  * Distances in z use the voxel size (pixel depth / pixel width): set it (Image > Properties) before running.
  *
@@ -73,7 +84,8 @@ public final class RidgeZ {
 	static final double HALO_LENGTH = 4;
 	static final int COPY_PLANES = 4;
 	static final double XR = 1, OVERLAP = 6, COHERENCE = 15, KINK = 25, KINK_ARM = 2, SITE_ANGLE = 20, FIT = 3,
-			UNPAIRED = 0.5, BEND = 60, LONG = 4;
+			UNPAIRED = 1, UNPAIRED_BENT = 0.5, BENT = 40, BEND = 60, LONG = 4;
+	static final double CONT_GAP = 15, CONT_ANGLE = 45, CONT_ARM = 3; // in-focus: continueThroughShared
 	static final double TRACE_SIGMA = 1.0, TRACE_ANGLE = 40, TRACE_DIP = 0.9;
 	static final double MIN_PIECE = 2; // px: Steger's minimum length per plane, with no maximum; the user's minimum and maximum apply to the object
 
@@ -303,7 +315,7 @@ public final class RidgeZ {
 		for (int i = 0; i < N; i++)
 			idx.put(pkey(P.get(i)), i);
 		final double linkD = Math.sqrt(w * w + a * a);
-		List<int[]> zonePerm = new ArrayList<>();
+		List<int[]> zonePerm = new ArrayList<>(), along = new ArrayList<>();
 		for (int i = 0; i < N; i++)
 			if (!cutAfter.contains(i)) {
 				float[] p = P.get(i);
@@ -311,8 +323,10 @@ public final class RidgeZ {
 				if (j != null && near3(p, P.get(j), zPk[i], zPk[j], linkD)) {
 					if (threeD && zoneOf[i] >= 0 && zoneOf[j] >= 0)
 						zonePerm.add(new int[] { i, j });
-					else
+					else if (kept[i] && kept[j])
 						union(i, j);
+					else
+						along.add(new int[] { i, j }); // joined with the links through z, by class (unionByClass)
 				}
 			}
 		if (!lateAp.isEmpty()) { // the rules' pairs: the roots of all kept stretches of one line apart from
@@ -335,12 +349,14 @@ public final class RidgeZ {
 			}
 		}
 		List<int[]> perm = new ArrayList<>(zonePerm), rejL = new ArrayList<>();
-		zLinks(noZ, zPk, grid, linkD, perm, rejL);
+		zLinks(noZ, zPk, grid, linkD, perm, rejL, kept, along);
 		if (threeD) {
 			Map<Integer, List<Integer>> siteArms = pairZones(isOv, siteOf, zoneOf, zPk);
 			seedMerge(perm, rejL, siteArms, zPk);
 		}
-		shortPieces(kept, zPk); // the short-piece rule, last
+		shortPieces(kept, zPk); // the short-piece rule
+		if (!threeD)
+			continueThroughShared(kept);
 
 		// objects: minimum and maximum length on the 3D object, physical painting, pieces joined
 		Map<Integer, Double> L3 = length3(kept);
@@ -404,11 +420,7 @@ public final class RidgeZ {
 				float[] p = P.get(i);
 				obj.computeIfAbsent(find(i), k -> new ArrayList<>()).add(new float[] { p[0], p[1], (float) (zPk[i] * a) });
 			}
-		Set<Integer> long3D = new HashSet<>(); // the objects the minimum length keeps (as in run): only these take pieces
-		for (Map.Entry<Integer, Double> e : length3(kept).entrySet())
-			if (e.getValue() >= rs.minLength)
-				long3D.add(e.getKey());
-		java.util.TreeMap<Integer, Integer> pieces = RidgeShortPieces.find(obj, long3D, w, Z_DISC * a);
+		java.util.TreeMap<Integer, Integer> pieces = RidgeShortPieces.find(obj, w, Z_DISC * a);
 		if (mode == RidgeShortPieces.DROP) {
 			for (int i = 0; i < P.size(); i++)
 				if (kept[i] && pieces.containsKey(find(i)))
@@ -427,7 +439,150 @@ public final class RidgeZ {
 	}
 
 	/**
-	 * Decide each point's in-focus plane and which points to keep (class doc step 2). For every point it climbs the
+	 * In-focus only: a filament lying on another one for a stretch (two filaments crossing at a
+	 * small angle, or at different depths) is kept in two parts, cut by the rule pairs (crossing, branch) where it
+	 * meets the other one. Two kept stretches of different objects are joined if both end on the same object they are
+	 * kept apart from (within half a line width, at least 1.5 px, and one plane), lie at most CONT_GAP widths apart,
+	 * continue each other in a straight line (within CONT_ANGLE deg at both ends, each end's direction taken over
+	 * CONT_ARM widths from half a width inside it) and the straight line between their ends runs along that object
+	 * (within a line width of it at a quarter, half and three quarters of the way). Best pairs first (nearest and
+	 * straightest); each end joins once; the pairs kept apart still hold (cunion).
+	 */
+	void continueThroughShared(boolean[] kept) {
+		if (forb == null)
+			return;
+		final double maxGap = CONT_GAP * w, nearHost = Math.max(1.5, w / 2), cosA = Math.cos(Math.toRadians(CONT_ANGLE));
+		final int cs = Math.max(2, (int) Math.ceil(w));
+		Map<Long, List<Integer>> cells = new HashMap<>(); // the kept points by (x / cs, y / cs)
+		for (int i = 0; i < P.size(); i++)
+			if (kept[i]) {
+				float[] p = P.get(i);
+				cells.computeIfAbsent(cell((int) p[0] / cs, (int) p[1] / cs), k -> new ArrayList<>()).add(i);
+			}
+		// the ends of the kept stretches: {point, x, y, z, direction outwards x, y}
+		List<double[]> ends = new ArrayList<>();
+		final int arm = Math.max(1, (int) Math.round(CONT_ARM * w)), inside = (int) Math.round(0.5 * w);
+		for (int[] sp : span) {
+			int k = sp[0], e0 = sp[0] + sp[1];
+			while (k < e0) {
+				if (!kept[k]) {
+					k++;
+					continue;
+				}
+				int k1 = k;
+				while (k1 + 1 < e0 && kept[k1 + 1])
+					k1++;
+				int n = k1 - k + 1;
+				if (n >= 2) {
+					int m = Math.min(n - 1, arm), m0 = Math.min(m - 1, inside);
+					addEnd(ends, k, k + m, k + m0);
+					addEnd(ends, k1, k1 - m, k1 - m0);
+				}
+				k = k1 + 1;
+			}
+		}
+		// the objects an end lies on and is kept apart from (its hosts) -> the ends on them
+		Map<Integer, List<Integer>> endsOn = new HashMap<>();
+		for (int e = 0; e < ends.size(); e++) {
+			double[] en = ends.get(e);
+			int own = find((int) en[0]);
+			Set<Integer> apart = forb.get(own);
+			if (apart == null)
+				continue;
+			Set<Integer> hosts = new HashSet<>();
+			for (int j : near(cells, en[1], en[2], cs)) {
+				float[] q = P.get(j);
+				if (Math.abs(q[2] - en[3]) <= 1 && Math.hypot(q[0] - en[1], q[1] - en[2]) <= nearHost) {
+					int h = find(j);
+					if (h != own && apart.contains(h))
+						hosts.add(h);
+				}
+			}
+			for (int h : hosts)
+				endsOn.computeIfAbsent(h, k -> new ArrayList<>()).add(e);
+		}
+		List<double[]> cand = new ArrayList<>(); // {cost, end, end}
+		for (Map.Entry<Integer, List<Integer>> eh : endsOn.entrySet()) {
+			List<Integer> L = eh.getValue();
+			for (int u = 0; u < L.size(); u++)
+				for (int v = u + 1; v < L.size(); v++) {
+					double[] ea = ends.get(L.get(u)), eb = ends.get(L.get(v));
+					int ra = find((int) ea[0]), rb = find((int) eb[0]);
+					Set<Integer> fa = forb.get(ra);
+					if (ra == rb || (fa != null && fa.contains(rb)))
+						continue;
+					double vx = eb[1] - ea[1], vy = eb[2] - ea[2], d = Math.hypot(vx, vy);
+					if (d < 1 || d > maxGap)
+						continue;
+					vx /= d;
+					vy /= d;
+					double ca = ea[4] * vx + ea[5] * vy, cb = -(eb[4] * vx + eb[5] * vy);
+					if (ca < cosA || cb < cosA || !runsAlong(cells, cs, ea, eb, eh.getKey()))
+						continue;
+					cand.add(new double[] { d + w * (2 - ca - cb), L.get(u), L.get(v) });
+				}
+		}
+		cand.sort((x, y) -> Double.compare(x[0], y[0]));
+		Set<Integer> used = new HashSet<>();
+		for (double[] c : cand) {
+			int ea = (int) c[1], eb = (int) c[2];
+			if (!used.contains(ea) && !used.contains(eb) && cunion((int) ends.get(ea)[0], (int) ends.get(eb)[0], true)) {
+				used.add(ea);
+				used.add(eb);
+			}
+		}
+	}
+
+	/** adds the end e of a kept stretch with its direction outwards: from the point inner to the point nearEnd (to e
+	 *  itself if they coincide) */
+	void addEnd(List<double[]> ends, int e, int inner, int nearEnd) {
+		float[] q = P.get(inner), p = P.get(nearEnd);
+		double dx = p[0] - q[0], dy = p[1] - q[1], n = Math.hypot(dx, dy);
+		if (n == 0) {
+			p = P.get(e);
+			dx = p[0] - q[0];
+			dy = p[1] - q[1];
+			n = Math.hypot(dx, dy);
+		}
+		if (n == 0)
+			return;
+		p = P.get(e);
+		ends.add(new double[] { e, p[0], p[1], p[2], dx / n, dy / n });
+	}
+
+	/** true if the straight line from end a to end b passes within a line width of the object host at a quarter, half
+	 *  and three quarters of the way */
+	boolean runsAlong(Map<Long, List<Integer>> cells, int cs, double[] a, double[] b, int host) {
+		for (double t : new double[] { 0.25, 0.5, 0.75 }) {
+			double mx = a[1] + t * (b[1] - a[1]), my = a[2] + t * (b[2] - a[2]);
+			boolean hit = false;
+			for (int j : near(cells, mx, my, cs))
+				if (find(j) == host && Math.hypot(P.get(j)[0] - mx, P.get(j)[1] - my) <= w) {
+					hit = true;
+					break;
+				}
+			if (!hit)
+				return false;
+		}
+		return true;
+	}
+
+	/** the points in the 3 x 3 cells around (x, y), cells of cs px keyed by cell() */
+	static List<Integer> near(Map<Long, List<Integer>> cells, double x, double y, int cs) {
+		List<Integer> r = new ArrayList<>();
+		int cx = (int) x / cs, cy = (int) y / cs;
+		for (int dx = -1; dx <= 1; dx++)
+			for (int dy = -1; dy <= 1; dy++)
+				r.addAll(cells.getOrDefault(cell(cx + dx, cy + dy), Collections.<Integer>emptyList()));
+		return r;
+	}
+
+	static long cell(int cx, int cy) {
+		return ((long) cx << 32) | (cy & 0xffffffffL);
+	}
+
+	/**
+	 * Decide each point's in-focus plane and which points to keep. For every point it climbs the
 	 * z intensity profile at its xy position to the peak and refines it to sub-plane accuracy (zPk). Points on flat
 	 * lines (>= FLAT_LENGTH widths) use the local-variance profile instead - the sharpest plane, not the brightest.
 	 * A point whose half-maximum run is broader than BROAD x the typical run is marked broadPt and kept across that
@@ -615,7 +770,7 @@ public final class RidgeZ {
 	}
 
 	/**
-	 * Copy rule (class doc step 3): drop out-of-focus copies. A kept point is dropped when a kept point at least
+	 * Copy rule: drop out-of-focus copies. A kept point is dropped when a kept point at least
 	 * copyRatio x brighter lies in another plane (up to COPY_PLANES away), within copyReach widths, aligned within
 	 * 30 deg, on a piece at least 3 widths long. The halo pass then drops a whole short piece (<= HALO_LENGTH widths)
 	 * when every one of its points has a partner at least copyRatio x brighter, within copyReach, on a longer piece,
@@ -871,13 +1026,15 @@ public final class RidgeZ {
 	}
 
 	/**
-	 * Links through z (class doc step 5). Pairs of points in neighbouring planes that are aligned (within 30 deg) and
+	 * Links through z. Pairs of points in neighbouring planes that are aligned (within 30 deg) and
 	 * within linkD at their fitted depths are collected and joined best-first (linkCost: closest, best aligned). In
 	 * 3D two pieces link only if they run along the same path where they overlap (within COHERENCE deg); a link that
 	 * fails this is deferred to perm (permissive) and recorded in rejL (so seedMerge can keep two long tracks apart).
-	 * Points in a crossing zone (noZ) only ever get permissive links.
+	 * Points in a crossing zone (noZ) only ever get permissive links. The links are joined by class, with the links
+	 * along lines that are not both kept (along): unionByClass.
 	 */
-	void zLinks(boolean[] noZ, double[] zPk, Map<Long, List<Integer>> grid, double linkD, List<int[]> perm, List<int[]> rejL) {
+	void zLinks(boolean[] noZ, double[] zPk, Map<Long, List<Integer>> grid, double linkD, List<int[]> perm, List<int[]> rejL,
+			boolean[] kept, List<int[]> along) {
 		final int N = P.size();
 		final double coh = threeD ? COHERENCE : 0;
 		final int minSt = (int) Math.ceil(w);
@@ -922,14 +1079,14 @@ public final class RidgeZ {
 		sortByLinkCost(links);
 		
 		if (coh <= 0) {
-			for (int[] l : links)
-				union(l[0], l[1]);
+			unionByClass(links, kept, along);
 			return;
 		}
 		// 3D: two pieces in neighbouring planes link only if they run along the same
 		// path where they lie together (within COHERENCE deg)
 		final double cc = Math.cos(Math.toRadians(coh));
 		Map<Long, Boolean> ok = new HashMap<>();
+		List<int[]> coherent = new ArrayList<>();
 		for (int[] l : links) {
 			float[] p = P.get(l[0]), q = P.get(l[1]);
 			long k = ((long) p[6] << 32) | (long) q[6];
@@ -948,17 +1105,45 @@ public final class RidgeZ {
 				ok.put(k, b);
 			}
 			if (b)
-				union(l[0], l[1]);
+				coherent.add(l);
 			else {
 				perm.add(l);
 				rejL.add(l);
 			}
 		}
+		unionByClass(coherent, kept, along);
+	}
+
+	/**
+	 * The joining in three rounds: the links between kept points, in their order (best first); then
+	 * the links from a kept point to one that is not kept; last the links between points that are not kept. The links
+	 * along lines (along: consecutive points, not both kept) join the second and third rounds; each round best first.
+	 */
+	void unionByClass(List<int[]> links, boolean[] kept, List<int[]> along) {
+		List<int[]> one = new ArrayList<>(), none = new ArrayList<>();
+		for (int[] l : links)
+			if (kept[l[0]] && kept[l[1]])
+				union(l[0], l[1]);
+			else if (kept[l[0]] || kept[l[1]])
+				one.add(l);
+			else
+				none.add(l);
+		for (int[] l : along)
+			if (kept[l[0]] || kept[l[1]])
+				one.add(l);
+			else
+				none.add(l);
+		sortByLinkCost(one);
+		for (int[] l : one)
+			union(l[0], l[1]);
+		sortByLinkCost(none);
+		for (int[] l : none)
+			union(l[0], l[1]);
 	}
 
 
 	/**
-	 * 3D crossing zones (class doc step 6). Junctions lying together (within one width, across planes) are merged by
+	 * 3D crossing zones. Junctions lying together (within one width, across planes) are merged by
 	 * union-find into crossing SITES; short overlap pieces between two such junctions are flagged (isOv). Every point
 	 * within XR widths of a site is assigned that site's zone (zoneOf) and marked noZ, so links through z are not
 	 * trusted inside a crossing.
@@ -1070,7 +1255,7 @@ public final class RidgeZ {
 
 	Map<Integer, List<Integer>> pairZones(boolean[] isOv, int[] siteOf, int[] zoneOf, double[] zPk) {
 		final int M = Math.max(4, (int) Math.round(FIT * w));
-		final double c0 = UNPAIRED * w, cosBend = Math.cos(Math.toRadians(BEND));
+		final double c0 = UNPAIRED * w, cosBend = Math.cos(Math.toRadians(BEND)), cosBent = Math.cos(Math.toRadians(BENT));
 		List<int[]> armK = new ArrayList<>();
 		List<List<double[]>> armF = new ArrayList<>();
 		List<double[]> armD = new ArrayList<>();
@@ -1199,6 +1384,8 @@ public final class RidgeZ {
 					double dAB = dev(cen[A], dir[A], armF.get(B)), dBA = dev(cen[B], dir[B], armF.get(A));
 					C[x][y] = (dAB == Double.MAX_VALUE || dBA == Double.MAX_VALUE) ? Double.MAX_VALUE
 							: 0.5 * (dAB + dBA);
+					if (C[x][y] >= 2 * UNPAIRED_BENT * w && dot(dir[A], dir[B]) >= -cosBent)
+						C[x][y] = Double.MAX_VALUE; // bent by BENT deg or more: only a close fit pairs
 				}
 			int[] match = assign(C, c0);
 			for (int x = 0; x < n; x++) {
@@ -1287,18 +1474,12 @@ public final class RidgeZ {
 	}
 
 	/**
-	 * minimum-cost pairing of n endings; C[x][y] = cost (MAX = not allowed); an
-	 * unpaired ending costs c0. Exact up to 12, greedy above.
+	 * pairing of n endings, the best pair first: C[x][y] = cost (MAX = not allowed); pairs below 2 c0 (an unpaired
+	 * ending costs c0), each ending once. Not the minimum total cost: that gave up a close pair to pair two poorer ones.
 	 */
 	static int[] assign(double[][] C, double c0) {
 		int n = C.length;
-		int[] best = new int[n], cur = new int[n];
-		Arrays.fill(cur, -2);
-		if (n <= 12) {
-			double[] bc = { Double.MAX_VALUE };
-			search(C, c0, cur, 0, 0, bc, best);
-			return best;
-		}
+		int[] best = new int[n];
 		Arrays.fill(best, -1);
 		List<double[]> e = new ArrayList<>();
 		for (int x = 0; x < n; x++)
@@ -1317,32 +1498,6 @@ public final class RidgeZ {
 			}
 		}
 		return best;
-	}
-
-	static void search(double[][] C, double c0, int[] cur, int k, double cost, double[] bc, int[] best) {
-		int n = C.length;
-		while (k < n && cur[k] != -2)
-			k++;
-		if (cost >= bc[0])
-			return;
-		if (k == n) {
-			bc[0] = cost;
-			System.arraycopy(cur, 0, best, 0, n);
-			return;
-		}
-		cur[k] = -1;
-		search(C, c0, cur, k + 1, cost + c0, bc, best);
-		for (int y = k + 1; y < n; y++)
-			if (cur[y] == -2) {
-				double c = Math.min(C[k][y], C[y][k]);
-				if (c >= 2 * c0)
-					continue;
-				cur[k] = y;
-				cur[y] = k;
-				search(C, c0, cur, k + 1, cost + c, bc, best);
-				cur[y] = -2;
-			}
-		cur[k] = -2;
 	}
 
 	// ------------------------------------------------------------------ 3D: seed

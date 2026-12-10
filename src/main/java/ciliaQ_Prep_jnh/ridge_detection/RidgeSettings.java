@@ -25,10 +25,11 @@ import ciliaQ_Prep_jnh.CiliaQPrepStatistics.Numbers;
  * or 3D (in-focus plane plus pairing of crossing branches across planes). The clean-up rules (RidgeCleanup) then
  * keep lines apart that belong to different filaments: copy (out-of-focus copies, in-focus and 3D only), kink,
  * branch, crossing, parallel with the turn release, in that order.
- * On a single plane all three z methods give the same result. Last, once the objects are
+ * On a single plane all three z methods give the same result. Once the objects are
  * made, short pieces (within 1 width of a longer object and reaching less than 2 widths from there, such as the forks
  * Steger draws at a broad cilium tip) join that object by default; they can instead be dropped, or kept as objects of
- * their own (RidgeShortPieces; in in-focus and 3D a standing cilium is never a short piece).
+ * their own (RidgeShortPieces; in in-focus and 3D a standing cilium is never a short piece). The minimum and maximum
+ * length act last, on the joined objects.
  *
  * WHY THE DERIVATION LIVES HERE, NOT IN THE DIALOG.
  * Fiji's own Ridge Detection plugin computes sigma and the thresholds inside its dialog listener. That
@@ -79,7 +80,8 @@ public class RidgeSettings implements Cloneable {
 	public boolean kinkRule = false;		// cut lines at sharp bends
 	public double kinkAngle = 25.0;			// degrees
 	
-	public boolean branchRule = true;
+	public boolean branchRule = false;
+	
 	/** step 6: what happens to a short piece next to a filament, such as the fork Steger draws at a broad cilium tip */
 	public static final String SHORT_JOIN = "join their filament", SHORT_DROP = "drop", SHORT_APART = "keep apart";
 	public static final String [] SHORT_CHOICES = { SHORT_JOIN, SHORT_DROP, SHORT_APART };
