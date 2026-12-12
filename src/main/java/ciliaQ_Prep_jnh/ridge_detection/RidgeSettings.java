@@ -377,7 +377,7 @@ public class RidgeSettings implements Cloneable {
 		gd.setInsets(0, 5, 0); gd.addNumericField("Contrast sensitivity (higher = stricter = fewer lines)", inst.sensitivity, 2);
 		gd.setInsets(0, 25, 0); gd.addMessage("Default 8 suits sparse cilia in noisy images. Lower it for clean, high-contrast or densely packed cilia"
 				+ "\n(in a test on different image and cilia types, good values were 0.09 to 16, by data type and resolution).", help);
-		gd.setInsets(0, 5, 0); gd.addNumericField("Min. filament length (px) - below the shortest real filament (z-stacks: post fork trim)", inst.minLength, 1);
+		gd.setInsets(0, 5, 0); gd.addNumericField("Min. filament length (px) - set below shortest real filament", inst.minLength, 1);
 		gd.setInsets(0, 5, 0); gd.addCheckbox("Resolve crossings - trace filaments through crossings instead of ending there", inst.resolveCrossings);
 		gd.setInsets(0, 5, 0); gd.addMessage("(On z-stacks, resolve crossings applies to the classic method only; in-focus: resolves always; 3D: own pairing method)", help);		
 		
@@ -402,7 +402,7 @@ public class RidgeSettings implements Cloneable {
 		gd.setInsets(0,30,0); gd.addCheckbox("--> Turn release - keep a folded filament as one (in parallel rule)", inst.turnRelease);
 		
 		gd.setInsets(0,0,0); gd.addChoice("     6 Short pieces (<2*width & adjacent)", SHORT_CHOICES, inst.shortPieces);
-		gd.setInsets(0,5,0); gd.addNumericField("7 Trim forks at filament ends (width; 0 = off; z-stacks: in-focus/3D)", inst.trimForks, 1);
+		gd.setInsets(0,5,0); gd.addNumericField("7 Trim forks at filament ends (width; 0 = off; z-stacks only)", inst.trimForks, 1);
 		
 		gd.setInsets(0, 0, 0); gd.addMessage("----- Advanced -----", sub);
 		gd.setInsets(0, 0, 0);
