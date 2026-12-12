@@ -285,6 +285,13 @@ routed along another. `resolveByJunctionClusters` replaces the merge step:
    are `int`, so the limit is ImageJ's own (a plane of fewer than 2^31 pixels). Tested on synthetic planes of
    33,000 x 64 and 64 x 33,000 px: every line found; on smaller planes the output is identical.
 
+23. **No commons-lang3** (`Convol.java`, `Correct.java`, `LineDetector.java`, `Link.java`, `Position.java`,
+   `Width.java`; new `MutableInt.java`, `MutableDouble.java`, `MutableLong.java`) — no change in the output. The
+   upstream code holds some values in `org.apache.commons.lang3.mutable.MutableInt` / `MutableDouble` /
+   `MutableLong`. Fiji ships that library; in an ImageJ without it, ridge detection stopped with a class-not-found
+   error. Three small classes of the same names in this package replace them, with the methods this code uses and
+   the same behavior (`getValue` returns the boxed value; `equals` and `hashCode` by value); the imports are removed.
+
 Besides these, some comments were polished (wording only, no change to the code).
 
 ### Scope / what was NOT changed

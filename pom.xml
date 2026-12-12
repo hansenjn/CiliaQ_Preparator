@@ -122,13 +122,6 @@
 			<groupId>ome</groupId>
 			<artifactId>formats-api</artifactId>
 		</dependency>
-		
-      	<!-- From v0.2.1 on: commons-lang3 - used by the vendored Steger detector
-        	(ciliaQ_Prep_jnh.ij_ridge_detector_steger: MutableInt / MutableDouble / MutableLong) -->
-		<dependency>
-            <groupId>org.apache.commons</groupId>
-            <artifactId>commons-lang3</artifactId>
-        </dependency>
     </dependencies>  
     
     <build>

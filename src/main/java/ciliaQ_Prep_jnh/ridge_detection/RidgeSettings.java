@@ -26,10 +26,11 @@ import ciliaQ_Prep_jnh.CiliaQPrepStatistics.Numbers;
  * keep lines apart that belong to different filaments: copy (out-of-focus copies, in-focus and 3D only), kink,
  * branch, crossing, parallel with the turn release, in that order.
  * On a single plane all three z methods give the same result. Once the objects are
- * made, short pieces (within 1 width of a longer object and reaching less than 2 widths from there, such as the forks
- * Steger draws at a broad cilium tip) join that object by default; they can instead be dropped, or kept as objects of
- * their own (RidgeShortPieces; in in-focus and 3D a standing cilium is never a short piece). The minimum and maximum
- * length act last, on the joined objects.
+ * made, short pieces (separate objects within 1 width of a longer object and reaching less than 2 widths from there)
+ * join that object by default; they can instead be dropped, or kept as objects of their own (RidgeShortPieces; in
+ * in-focus and 3D a standing cilium is never a short piece). In z-stacks with in-focus or 3D, forks at the ends of
+ * the objects are then trimmed (trimForks, RidgeZ.trimForkEnds). The minimum and maximum length act last, on the
+ * joined objects.
  *
  * WHY THE DERIVATION LIVES HERE, NOT IN THE DIALOG.
  * Fiji's own Ridge Detection plugin computes sigma and the thresholds inside its dialog listener. That
@@ -63,7 +64,7 @@ public class RidgeSettings implements Cloneable {
 	/** Simple section - what the user is expected to set. */
 	public double lineWidth = 2.0;			// pixels, IN THE PREPROCESSED IMAGE
 	public double sensitivity = 8.0;		// line contrast = sensitivity x signal range; 8 suits sparse cilia in noisy ICC IF images (judged by eye on 29 stacks)
-	public double minLength = 10.0;			// pixels
+	public double minLength = 5.0;			// pixels; on z-stacks (in-focus, 3D) it judges the object after the fork trim (step 7)
 	public boolean resolveCrossings = true;	// OverlapOption.SLOPE when true; on stacks classic only; in-focus always resolves, 3D pairs crossings itself
 
 	/** z-stacks: how the lines of the planes become objects. Same result on a single plane. */
@@ -82,10 +83,16 @@ public class RidgeSettings implements Cloneable {
 	
 	public boolean branchRule = false;
 	
-	/** step 6: what happens to a short piece next to a filament, such as the fork Steger draws at a broad cilium tip */
+	/** step 6: what happens to a short piece next to a filament (a separate object; forks that are part of the
+	 *  filament are trimmed in step 7) */
 	public static final String SHORT_JOIN = "join their filament", SHORT_DROP = "drop", SHORT_APART = "keep apart";
 	public static final String [] SHORT_CHOICES = { SHORT_JOIN, SHORT_DROP, SHORT_APART };
 	public String shortPieces = SHORT_JOIN;
+	
+	/** step 7 (z-stacks, in-focus and 3D): forks at filament ends are trimmed within this many line widths of each
+	 *  end; 0 = off (RidgeZ.trimForkEnds) */
+	public double trimForks = 1.5;
+	
 	public boolean crossingRule = false;	// for long filaments that cross; off by default, for short cilia (RidgeCleanup: crossing)
 	public boolean parallelRule = false;
 	public boolean turnRelease = true;		// sub-option of the parallel rule
@@ -268,6 +275,8 @@ public class RidgeSettings implements Cloneable {
 			return "ridge detection: the copy brightness ratio must be above 1 (got " + IJ.d2s(copyRatio, 2) + ")";
 		if (copyRule && !(copyReach > 0.0))
 			return "ridge detection: the copy reach must be above 0 line widths (got " + IJ.d2s(copyReach, 2) + ")";
+		if (!(trimForks >= 0.0))
+			return "ridge detection: the fork trim must be 0 (off) or above (got " + IJ.d2s(trimForks, 2) + " line widths)";
 		if (kinkRule && !(kinkAngle > 0.0 && kinkAngle < 180.0))
 			return "ridge detection: the kink angle must lie between 0 and 180 degrees (got " + IJ.d2s(kinkAngle, 1) + ")";
 		if (parallelRule && turnRelease && !(turnAngle > 0.0 && turnAngle < 90.0 && turnTangent > 0.0 && turnContinuity >= 0.0 && turnContinuity <= 1.0))
@@ -368,7 +377,7 @@ public class RidgeSettings implements Cloneable {
 		gd.setInsets(0, 5, 0); gd.addNumericField("Contrast sensitivity (higher = stricter = fewer lines)", inst.sensitivity, 2);
 		gd.setInsets(0, 25, 0); gd.addMessage("Default 8 suits sparse cilia in noisy images. Lower it for clean, high-contrast or densely packed cilia"
 				+ "\n(in a test on different image and cilia types, good values were 0.09 to 16, by data type and resolution).", help);
-		gd.setInsets(0, 5, 0); gd.addNumericField("Min. filament length (px) - set below shortest real filament", inst.minLength, 1);
+		gd.setInsets(0, 5, 0); gd.addNumericField("Min. filament length (px) - below the shortest real filament (z-stacks: post fork trim)", inst.minLength, 1);
 		gd.setInsets(0, 5, 0); gd.addCheckbox("Resolve crossings - trace filaments through crossings instead of ending there", inst.resolveCrossings);
 		gd.setInsets(0, 5, 0); gd.addMessage("(On z-stacks, resolve crossings applies to the classic method only; in-focus: resolves always; 3D: own pairing method)", help);		
 		
@@ -392,7 +401,8 @@ public class RidgeSettings implements Cloneable {
 		gd.setInsets(0,5,0); gd.addCheckbox("5 Parallel rule - split filaments running closely side by side", inst.parallelRule);
 		gd.setInsets(0,30,0); gd.addCheckbox("--> Turn release - keep a folded filament as one (in parallel rule)", inst.turnRelease);
 		
-		gd.setInsets(0,0,0); gd.addChoice("     6 Short pieces (<2*width & adjacent; e.g., forks at fil. tip)", SHORT_CHOICES, inst.shortPieces);
+		gd.setInsets(0,0,0); gd.addChoice("     6 Short pieces (<2*width & adjacent)", SHORT_CHOICES, inst.shortPieces);
+		gd.setInsets(0,5,0); gd.addNumericField("7 Trim forks at filament ends (width; 0 = off; z-stacks: in-focus/3D)", inst.trimForks, 1);
 		
 		gd.setInsets(0, 0, 0); gd.addMessage("----- Advanced -----", sub);
 		gd.setInsets(0, 0, 0);
@@ -425,6 +435,7 @@ public class RidgeSettings implements Cloneable {
 		inst.turnRelease = gd.getNextBoolean();
 		
 		inst.shortPieces = gd.getNextChoice();
+		inst.trimForks = gd.getNextNumber();
 
 		boolean showAdvanced = gd.getNextBoolean();
 		
@@ -539,6 +550,7 @@ public class RidgeSettings implements Cloneable {
 		sb.append("		Kink angle (degrees)	").append(Numbers.exact(kinkAngle, 1)).append("\n");
 		sb.append("		Branch rule	").append(branchRule).append("\n");
 		sb.append("		Short pieces	").append(shortPieces).append("\n");
+		sb.append("		Trim forks at filament ends (line widths)	").append(Numbers.exact(trimForks, 2)).append("\n");
 		sb.append("		Crossing rule	").append(crossingRule).append("\n");
 		sb.append("		Parallel rule	").append(parallelRule).append("\n");
 		sb.append("		Turn release	").append(turnRelease).append("\n");

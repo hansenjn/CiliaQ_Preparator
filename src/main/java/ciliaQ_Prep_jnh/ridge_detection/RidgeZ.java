@@ -66,7 +66,9 @@ import ij.process.ImageProcessor;
  *     apart from the other long tracks there; permissive links then join everything else that is not known to differ.
  *     Two filaments running side by side into one ridge are traced apart at fine scale (the tracer). The branch and
  *     crossing rules read each plane as 2D does (Steger with overlap resolution) and do not bind the pairing at junctions.
- *  7. OBJECTS. The minimum length applies last, to the 3D object (kept points, plus its z extent beyond one plane).
+ *  7. FORK TRIM (trimForkEnds; rs.trimForks widths, 0 = off). Forks and blobs of short lines at a filament's ends are
+ *     trimmed: the line runs from the end mesh's first branch point straight to the mesh's centre.
+ *  8. OBJECTS. The minimum length applies last, to the 3D object (kept points, plus its z extent beyond one plane).
  *     Each kept point is painted with the filament's physical size (1 px in xy, 1 px / (voxel depth / pixel width)
  *     planes in z), and the 26-connected pieces of one object are joined by straight segments where no other
  *     filament lies between them. Where one does (e.g. a filament meeting another one's side at the same depth), the
@@ -357,6 +359,8 @@ public final class RidgeZ {
 		shortPieces(kept, zPk); // the short-piece rule
 		if (!threeD)
 			continueThroughShared(kept);
+		if (rs.trimForks > 0)
+			trimForkEnds(kept, broadPt, zPk);
 
 		// objects: minimum and maximum length on the 3D object, physical painting, pieces joined
 		Map<Integer, Double> L3 = length3(kept);
@@ -2193,6 +2197,553 @@ public final class RidgeZ {
 
 	int clampY(int y) {
 		return Math.max(0, Math.min(H - 1, y));
+	}
+
+	/**
+	 * Trims forks at filament ends (rs.trimForks line widths, k; 0 = off), in-focus and 3D, on the finished objects:
+	 * after the short-piece rule and the continuation, before the minimum and maximum length. Z-stacks only: a single
+	 * plane takes the classic path (RidgeSegmenter), which has no fork trim. Steger often draws a
+	 * small fork, or a blob of short lines, at the end of a filament; such a fork is part of the object, so the
+	 * short-piece rule (separate objects only) cannot see it. Per object (its kept points, calibrated 3D with the
+	 * in-focus z):
+	 *  1. The two points farthest apart are its ends. The main path is the shortest route between them through the
+	 *     point net: consecutive points of a line, points of different lines within NET_LINK px, pieces joined
+	 *     nearest first. An object whose path is shorter than 2 widths is left alone.
+	 *  2. At each end, the end mesh is entered at its first branch point J: the junction farthest from the end within
+	 *     k widths of path such that every side piece attached between J and the end reaches less than k widths
+	 *     from J. Side pieces are the point sets off the path; each belongs to the nearer end only and attaches where
+	 *     its shortest link to the path is; an end reaches at most to the path's middle. The end mesh is the path
+	 *     beyond J plus those side pieces.
+	 *  3. The line runs straight from J to the centre of the mesh's own dense part (the mesh point with the smallest
+	 *     largest distance to the mesh points with at least 3 links inside the mesh, so thin arms leaving at J do not
+	 *     pull it back; without such points, all mesh points count). J and the centre stay, the rest of the end mesh
+	 *     goes; the painting's bridge joins J and the centre by a straight line.
+	 *  4. An object that is one single mesh (an end mesh lies next to path points on both sides of the path's middle,
+	 *     beyond half a width from it) keeps only its centre-most point.
+	 *  5. An object is left untouched when the trim would leave less than half a width (the longest route through
+	 *     its kept points).
+	 */
+	void trimForkEnds(boolean[] kept, boolean[] broadPt, double[] zPk) {
+		final double lim = rs.trimForks * w;
+		Map<Integer, List<Integer>> byObj = new TreeMap<>();
+		for (int i = 0; i < P.size(); i++)
+			if (kept[i])
+				byObj.computeIfAbsent(find(i), k -> new ArrayList<>()).add(i);
+		for (List<Integer> id : byObj.values()) {
+			final int n = id.size();
+			if (n < 3)
+				continue;
+			List<float[]> c = new ArrayList<>(n);
+			for (int i : id) {
+				float[] p = P.get(i);
+				c.add(new float[] { p[0], p[1], (float) (broadPt[i] ? p[2] : zPk[i]) });
+			}
+			List<List<int[]>> nb = new ArrayList<>(n);
+			List<List<Double>> nd = new ArrayList<>(n);
+			trimNet(id, c, nb, nd);
+
+			// 1. the two points farthest apart
+			double[] dist = new double[n];
+			int[] pred = new int[n];
+			int far = 0, end = 0;
+			if (n <= 4000) {
+				double best = -1;
+				for (int i = 0; i < n; i++)
+					for (int j = i + 1; j < n; j++) {
+						double dd = d3(c.get(i), c.get(j));
+						if (dd > best) {
+							best = dd;
+							far = i;
+							end = j;
+						}
+					}
+			} else {
+				far = trimDij(0, nb, nd, dist, pred); // a far point by the net, then the farthest in space from it, twice
+				int b0 = 0, b1 = 0;
+				double bd = -1;
+				for (int i = 0; i < n; i++) {
+					double dd = d3(c.get(i), c.get(far));
+					if (dd > bd) {
+						bd = dd;
+						b0 = i;
+					}
+				}
+				bd = -1;
+				for (int i = 0; i < n; i++) {
+					double dd = d3(c.get(i), c.get(b0));
+					if (dd > bd) {
+						bd = dd;
+						b1 = i;
+					}
+				}
+				far = b0;
+				end = b1;
+			}
+			trimDij(far, nb, nd, dist, pred);
+			final List<Integer> path = new ArrayList<>();
+			for (int k = end; k >= 0; k = pred[k]) {
+				path.add(k);
+				if (k == far)
+					break;
+			}
+			Collections.reverse(path); // from far to end
+			final boolean[] onPath = new boolean[n];
+			final double[] s = new double[n]; // arc length along the path from its first point
+			double acc = 0;
+			for (int q = 0; q < path.size(); q++) {
+				int k = path.get(q);
+				if (q > 0)
+					acc += d3(c.get(path.get(q - 1)), c.get(k));
+				onPath[k] = true;
+				s[k] = acc;
+			}
+			final double L = acc;
+			if (L < 2 * w)
+				continue;
+
+			// side pieces (connected sets off the path), where each attaches, and the end it belongs to
+			int[] set = new int[n];
+			Arrays.fill(set, -1);
+			int nsets = 0;
+			for (int k = 0; k < n; k++) {
+				if (onPath[k] || set[k] >= 0)
+					continue;
+				ArrayDeque<Integer> st = new ArrayDeque<>();
+				st.push(k);
+				set[k] = nsets;
+				while (!st.isEmpty()) {
+					int u = st.pop();
+					for (int[] v : nb.get(u))
+						if (!onPath[v[0]] && set[v[0]] < 0) {
+							set[v[0]] = nsets;
+							st.push(v[0]);
+						}
+				}
+				nsets++;
+			}
+			int[] att = new int[nsets];
+			double[] attD = new double[nsets];
+			Arrays.fill(att, -1);
+			Arrays.fill(attD, Double.MAX_VALUE);
+			for (int k = 0; k < n; k++) {
+				if (set[k] < 0)
+					continue;
+				List<int[]> nk = nb.get(k);
+				for (int q = 0; q < nk.size(); q++) {
+					int v = nk.get(q)[0];
+					if (onPath[v] && nd.get(k).get(q) < attD[set[k]]) {
+						attD[set[k]] = nd.get(k).get(q);
+						att[set[k]] = v;
+					}
+				}
+			}
+			List<List<Integer>> members = new ArrayList<>();
+			for (int st = 0; st < nsets; st++)
+				members.add(new ArrayList<>());
+			for (int k = 0; k < n; k++)
+				if (set[k] >= 0)
+					members.get(set[k]).add(k);
+			final int e0 = path.get(0), e1 = path.get(path.size() - 1);
+			int[] owner = new int[nsets]; // 0 or 1: the nearer end (a tie: the end nearer to the set's centre)
+			for (int st = 0; st < nsets; st++) {
+				owner[st] = -1;
+				if (att[st] < 0)
+					continue;
+				double b0 = s[att[st]], b1 = L - s[att[st]];
+				if (b0 != b1) {
+					owner[st] = b0 < b1 ? 0 : 1;
+					continue;
+				}
+				double cx = 0, cy = 0, cz = 0;
+				for (int k : members.get(st)) {
+					cx += c.get(k)[0];
+					cy += c.get(k)[1];
+					cz += c.get(k)[2];
+				}
+				int m = members.get(st).size();
+				float[] cen = { (float) (cx / m), (float) (cy / m), (float) (cz / m) };
+				owner[st] = d3(cen, c.get(e0)) <= d3(cen, c.get(e1)) ? 0 : 1;
+			}
+
+			// 2. and 3. per end: the entry J, the end mesh, its centre, the route J -> centre
+			boolean[] drop = new boolean[n];
+			List<List<Integer>> routes = new ArrayList<>();
+			for (int side = 0; side < 2; side++) {
+				List<Integer> js = new ArrayList<>();
+				for (int st = 0; st < nsets; st++) {
+					if (att[st] < 0 || owner[st] != side)
+						continue;
+					double a0 = side == 0 ? s[att[st]] : L - s[att[st]];
+					if (a0 > 0 && a0 <= lim && a0 <= L / 2 && !js.contains(att[st]))
+						js.add(att[st]);
+				}
+				final int sd = side;
+				js.sort((u, v) -> Double.compare(sd == 0 ? s[v] : L - s[v], sd == 0 ? s[u] : L - s[u])); // farthest first
+				for (int J : js) {
+					double aJ = side == 0 ? s[J] : L - s[J];
+					boolean ok = true;
+					for (int st = 0; st < nsets && ok; st++) {
+						if (att[st] < 0 || owner[st] != side)
+							continue;
+						double a0 = side == 0 ? s[att[st]] : L - s[att[st]];
+						if (a0 > aJ)
+							continue;
+						for (int k : members.get(st))
+							if (d3(c.get(k), c.get(J)) >= lim) {
+								ok = false;
+								break;
+							}
+					}
+					if (!ok)
+						continue;
+					List<Integer> mesh = new ArrayList<>();
+					for (int k : path) {
+						double a0 = side == 0 ? s[k] : L - s[k];
+						if (a0 < aJ)
+							mesh.add(k);
+					}
+					for (int st = 0; st < nsets; st++) {
+						if (att[st] < 0 || owner[st] != side)
+							continue;
+						double a0 = side == 0 ? s[att[st]] : L - s[att[st]];
+						if (a0 <= aJ)
+							mesh.addAll(members.get(st));
+					}
+					boolean[] allow = new boolean[n];
+					for (int k : mesh)
+						allow[k] = true;
+					allow[J] = true;
+					List<Integer> core = new ArrayList<>(); // the mesh's dense part: at least 3 links inside the mesh
+					for (int k : mesh) {
+						int dg = 0;
+						for (int[] v : nb.get(k))
+							if (allow[v[0]])
+								dg++;
+						if (dg >= 3)
+							core.add(k);
+					}
+					if (core.isEmpty())
+						core = mesh;
+					int cen = -1;
+					double cd = Double.MAX_VALUE;
+					for (int p : core) {
+						double mx = 0;
+						for (int q : core)
+							mx = Math.max(mx, d3(c.get(p), c.get(q)));
+						if (mx < cd) {
+							cd = mx;
+							cen = p;
+						}
+					}
+					List<Integer> route = cen < 0 ? null : trimRoute(J, cen, allow, nb, nd);
+					Set<Integer> keepRoute = route == null ? Collections.<Integer>emptySet() : new HashSet<>(route);
+					if (route != null)
+						routes.add(route);
+					for (int k : mesh)
+						if (!keepRoute.contains(k))
+							drop[k] = true;
+					break;
+				}
+			}
+
+			// 4. one single mesh: only the object's centre-most point stays
+			boolean oneMesh = false;
+			for (int st = 0; st < nsets && !oneMesh; st++) {
+				boolean inMesh = false;
+				for (int k : members.get(st))
+					if (drop[k]) {
+						inMesh = true;
+						break;
+					}
+				if (!inMesh)
+					continue;
+				double lo = Double.MAX_VALUE, hi = -1;
+				for (int k : members.get(st)) {
+					int best = -1;
+					double bd = Double.MAX_VALUE;
+					for (int q : path) {
+						double dd = d3(c.get(k), c.get(q));
+						if (dd < bd) {
+							bd = dd;
+							best = q;
+						}
+					}
+					lo = Math.min(lo, s[best]);
+					hi = Math.max(hi, s[best]);
+				}
+				oneMesh = lo <= L / 2 - w / 2 && hi >= L / 2 + w / 2;
+			}
+			if (oneMesh) {
+				int cen = -1;
+				double cd = Double.MAX_VALUE;
+				for (int p = 0; p < n; p++) {
+					double mx = 0;
+					for (int q = 0; q < n; q++)
+						mx = Math.max(mx, d3(c.get(p), c.get(q)));
+					if (mx < cd) {
+						cd = mx;
+						cen = p;
+					}
+				}
+				for (int k = 0; k < n; k++)
+					drop[k] = k != cen;
+			} else {
+				// 5. untouched when the trim would leave less than half a width
+				boolean any = false;
+				boolean[] left = new boolean[n];
+				for (int k = 0; k < n; k++) {
+					left[k] = !drop[k];
+					any |= drop[k];
+				}
+				if (any && trimRouteLength(left, nb, nd) < 0.5 * w) {
+					Arrays.fill(drop, false);
+					routes.clear();
+				}
+				// 3. straight: of each route only J and the centre stay (the bridge paints the line between them)
+				for (List<Integer> route : routes)
+					for (int q = 1; q < route.size() - 1; q++)
+						drop[route.get(q)] = true;
+			}
+			for (int k = 0; k < n; k++)
+				if (drop[k])
+					kept[id.get(k)] = false;
+		}
+	}
+
+	/** trimForkEnds: points of different lines within this distance (px, calibrated 3D) are linked in the point net */
+	static final double NET_LINK = 2.5;
+
+	/**
+	 * The point net of one object for trimForkEnds: consecutive points of a line, points of different lines within
+	 * NET_LINK px (calibrated 3D), and the pieces this leaves joined nearest first (a k-d tree per step).
+	 */
+	void trimNet(List<Integer> id, List<float[]> c, List<List<int[]>> nb, List<List<Double>> nd) {
+		final int n = id.size();
+		final double R = NET_LINK;
+		for (int k = 0; k < n; k++) {
+			nb.add(new ArrayList<>());
+			nd.add(new ArrayList<>());
+		}
+		Map<Long, List<Integer>> g = new HashMap<>();
+		for (int k = 0; k < n; k++) {
+			float[] q = c.get(k);
+			g.computeIfAbsent(trimCell((int) Math.floor(q[0] / R), (int) Math.floor(q[1] / R), (int) Math.floor(q[2] * a / R)),
+					kk -> new ArrayList<>()).add(k);
+		}
+		for (int k = 0; k < n; k++) {
+			float[] q = c.get(k);
+			int gx = (int) Math.floor(q[0] / R), gy = (int) Math.floor(q[1] / R), gz = (int) Math.floor(q[2] * a / R);
+			for (int dx = -1; dx <= 1; dx++)
+				for (int dy = -1; dy <= 1; dy++)
+					for (int dz = -1; dz <= 1; dz++)
+						for (int m : g.getOrDefault(trimCell(gx + dx, gy + dy, gz + dz), Collections.<Integer>emptyList())) {
+							if (m <= k || P.get(id.get(k))[6] == P.get(id.get(m))[6])
+								continue;
+							double d = d3(c.get(k), c.get(m));
+							if (d <= R) {
+								nb.get(k).add(new int[] { m });
+								nd.get(k).add(d);
+								nb.get(m).add(new int[] { k });
+								nd.get(m).add(d);
+							}
+						}
+		}
+		Map<Long, Integer> at = new HashMap<>();
+		for (int k = 0; k < n; k++)
+			at.put(pkey(P.get(id.get(k))), k);
+		for (int k = 0; k < n; k++) {
+			Integer m = at.get(pkey(P.get(id.get(k))) + 1);
+			if (m != null) {
+				double d = d3(c.get(k), c.get(m));
+				nb.get(k).add(new int[] { m });
+				nd.get(k).add(d);
+				nb.get(m).add(new int[] { k });
+				nd.get(m).add(d);
+			}
+		}
+		int[] piece = new int[n];
+		Arrays.fill(piece, -1);
+		int pieces = 0;
+		for (int k = 0; k < n; k++) {
+			if (piece[k] >= 0)
+				continue;
+			ArrayDeque<Integer> st = new ArrayDeque<>();
+			st.push(k);
+			piece[k] = pieces;
+			while (!st.isEmpty()) {
+				int u = st.pop();
+				for (int[] v : nb.get(u))
+					if (piece[v[0]] < 0) {
+						piece[v[0]] = pieces;
+						st.push(v[0]);
+					}
+			}
+			pieces++;
+		}
+		if (pieces < 2)
+			return;
+		boolean[] joined = new boolean[n];
+		for (int k = 0; k < n; k++)
+			joined[k] = piece[k] == piece[0];
+		// at most 200 joins (an object of more pieces is noise); pieces left over stay unlinked, and an end that the
+		// path cannot reach leaves the object untrimmed (its path length is 0)
+		for (int b = 0; b < 200; b++) {
+			int m = 0;
+			for (int k = 0; k < n; k++)
+				if (!joined[k])
+					m++;
+			if (m == 0)
+				break;
+			int[] js = new int[m];
+			m = 0;
+			for (int k = 0; k < n; k++)
+				if (!joined[k])
+					js[m++] = k;
+			NearestTree t = new NearestTree(c, js, a);
+			double bd = Double.MAX_VALUE;
+			int bi = -1, bj = -1;
+			for (int k = 0; k < n; k++) {
+				if (!joined[k])
+					continue;
+				double[] r = t.nearest(c.get(k), bd);
+				if (r[0] >= 0) {
+					bd = r[1];
+					bi = k;
+					bj = (int) r[0];
+				}
+			}
+			if (bi < 0)
+				break;
+			double d = Math.sqrt(bd);
+			nb.get(bi).add(new int[] { bj });
+			nd.get(bi).add(d);
+			nb.get(bj).add(new int[] { bi });
+			nd.get(bj).add(d);
+			int pj = piece[bj];
+			for (int k = 0; k < n; k++)
+				if (piece[k] == pj)
+					joined[k] = true;
+		}
+	}
+
+	static long trimCell(int x, int y, int z) {
+		return ((long) (x & 0x1fffff) << 42) | ((long) (y & 0x1fffff) << 21) | (z & 0x1fffff);
+	}
+
+	/** the distance of two points of trimForkEnds (z already in planes, scaled by the voxel size) */
+	double d3(float[] p, float[] q) {
+		double dx = p[0] - q[0], dy = p[1] - q[1], dz = (p[2] - q[2]) * a;
+		return Math.sqrt(dx * dx + dy * dy + dz * dz);
+	}
+
+	/** shortest routes from s through the net (dist, pred); returns the point farthest from s */
+	static int trimDij(int s, List<List<int[]>> nb, List<List<Double>> nd, double[] dist, int[] pred) {
+		Arrays.fill(dist, Double.POSITIVE_INFINITY);
+		Arrays.fill(pred, -1);
+		dist[s] = 0;
+		java.util.PriorityQueue<double[]> q = new java.util.PriorityQueue<>((u, v) -> Double.compare(u[0], v[0]));
+		q.add(new double[] { 0, s });
+		int far = s;
+		while (!q.isEmpty()) {
+			double[] t = q.poll();
+			int u = (int) t[1];
+			if (t[0] > dist[u])
+				continue;
+			if (dist[u] > dist[far])
+				far = u;
+			for (int k = 0; k < nb.get(u).size(); k++) {
+				int v = nb.get(u).get(k)[0];
+				double nv = dist[u] + nd.get(u).get(k);
+				if (nv < dist[v]) {
+					dist[v] = nv;
+					pred[v] = u;
+					q.add(new double[] { nv, v });
+				}
+			}
+		}
+		return far;
+	}
+
+	/** the shortest route from -> to through the allowed points; null if there is none */
+	static List<Integer> trimRoute(int from, int to, boolean[] allow, List<List<int[]>> nb, List<List<Double>> nd) {
+		int n = nb.size();
+		double[] dist = new double[n];
+		int[] pred = new int[n];
+		Arrays.fill(dist, Double.POSITIVE_INFINITY);
+		Arrays.fill(pred, -1);
+		dist[from] = 0;
+		java.util.PriorityQueue<double[]> q = new java.util.PriorityQueue<>((u, v) -> Double.compare(u[0], v[0]));
+		q.add(new double[] { 0, from });
+		while (!q.isEmpty()) {
+			double[] t = q.poll();
+			int u = (int) t[1];
+			if (t[0] > dist[u])
+				continue;
+			if (u == to)
+				break;
+			for (int k = 0; k < nb.get(u).size(); k++) {
+				int v = nb.get(u).get(k)[0];
+				if (!allow[v])
+					continue;
+				double nv = dist[u] + nd.get(u).get(k);
+				if (nv < dist[v]) {
+					dist[v] = nv;
+					pred[v] = u;
+					q.add(new double[] { nv, v });
+				}
+			}
+		}
+		if (Double.isInfinite(dist[to]))
+			return null;
+		List<Integer> r = new ArrayList<>();
+		for (int k = to; k >= 0; k = pred[k]) {
+			r.add(0, k);
+			if (k == from)
+				break;
+		}
+		return r;
+	}
+
+	/** the longest shortest route through the allowed points (two sweeps): an object's length after the trim */
+	static double trimRouteLength(boolean[] allow, List<List<int[]>> nb, List<List<Double>> nd) {
+		int n = nb.size(), s0 = -1;
+		for (int k = 0; k < n; k++)
+			if (allow[k]) {
+				s0 = k;
+				break;
+			}
+		if (s0 < 0)
+			return 0;
+		double[] dist = new double[n];
+		int far = s0;
+		for (int pass = 0; pass < 2; pass++) {
+			Arrays.fill(dist, Double.POSITIVE_INFINITY);
+			dist[far] = 0;
+			int st = far;
+			java.util.PriorityQueue<double[]> q = new java.util.PriorityQueue<>((u, v) -> Double.compare(u[0], v[0]));
+			q.add(new double[] { 0, st });
+			while (!q.isEmpty()) {
+				double[] t = q.poll();
+				int u = (int) t[1];
+				if (t[0] > dist[u])
+					continue;
+				if (dist[u] > dist[far] || far == st)
+					far = u;
+				for (int k = 0; k < nb.get(u).size(); k++) {
+					int v = nb.get(u).get(k)[0];
+					if (!allow[v])
+						continue;
+					double nv = dist[u] + nd.get(u).get(k);
+					if (nv < dist[v]) {
+						dist[v] = nv;
+						q.add(new double[] { nv, v });
+					}
+				}
+			}
+			if (pass == 1)
+				return dist[far];
+		}
+		return 0;
 	}
 
 	static long pkey(float[] p) {

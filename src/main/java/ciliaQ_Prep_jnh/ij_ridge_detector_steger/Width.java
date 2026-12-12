@@ -23,11 +23,9 @@ package ciliaQ_Prep_jnh.ij_ridge_detector_steger;
 
 import java.util.ArrayList;
 
-//CiliaQ note: getValue() of MutableInt and MutableDouble is deprecated from commons-lang3 3.18.0 on (the version
-//pom-scijava 43 uses). Kept on purpose: its replacement get() exists only from 3.18.0, and Fiji installations may ship
-//an older commons-lang3 (e.g. 3.17.0), where get() would fail at run time.
-import org.apache.commons.lang3.mutable.MutableDouble;
-import org.apache.commons.lang3.mutable.MutableInt;
+//CiliaQ-MOD (modification 23): MutableInt, MutableDouble and MutableLong are this package's own classes (no commons-lang3)
+//import org.apache.commons.lang3.mutable.MutableDouble;
+//import org.apache.commons.lang3.mutable.MutableInt;
 
 // TODO: Auto-generated Javadoc
 /**

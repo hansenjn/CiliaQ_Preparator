@@ -15,7 +15,8 @@ import java.util.TreeMap;
  *  - B reaches at least LEN line widths from that nearest point of B (two short pieces side by side are left alone),
  *  - B is the nearest such object (a small piece beside another small piece at a tip still joins the filament), and
  *  - A reaches less than LEN line widths from that point.
- * Such pieces are typically the small forks Steger draws at a broad cilium tip, or a bit of a tip cut off. The caller
+ * Such pieces are typically small forks or bits of a tip that Steger drew as separate lines and that did not join the
+ * filament; forks that did join it are trimmed later (RidgeZ.trimForkEnds, in-focus and 3D). The caller
  * then joins each piece to its B (overriding the pairs that kept them apart), drops it, or keeps it (keep apart).
  *
  * Points are {x, y, z}, z in xy pixel units (plane x pixelDepth / pixelWidth). A z difference counts only beyond zTol:

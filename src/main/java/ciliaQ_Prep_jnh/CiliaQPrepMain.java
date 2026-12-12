@@ -3728,6 +3728,7 @@ private void readRidgeMacro(String options, String key, ciliaQ_Prep_jnh.ridge_de
 	rs.kinkRule = macroFlag(options, key + "kink-rule");
 	rs.kinkAngle = macroDouble(options, key + "kink-angle", rs.kinkAngle);
 	rs.branchRule = macroFlag(options, key + "branch-rule");
+	rs.trimForks = macroDouble(options, key + "trim-forks", rs.trimForks);
 	String spTok = macroValue(options, key + "short-pieces"); // join, drop or apart
 
 	if (spTok != null) {
@@ -4043,6 +4044,7 @@ private String recordRidge(String key, ciliaQ_Prep_jnh.ridge_detection.RidgeSett
 	if (rs.branchRule)
 		s += key + "branch-rule ";
 	s += key + "short-pieces=" + rs.shortPiecesToken() + " ";
+	s += key + "trim-forks=" + Numbers.exact(rs.trimForks, 3) + " ";
 	if (rs.crossingRule)
 		s += key + "crossing-rule ";
 	if (rs.parallelRule)
@@ -6969,6 +6971,7 @@ private String readRidgeBlock(java.util.HashMap<String, String> kv, ciliaQ_Prep_
 		if (rs.shortPieces == null)
 			return "Short pieces: " + sp;
 	}
+	rs.trimForks = blockDouble(kv, "Trim forks at filament ends (line widths)", rs.trimForks);
 	rs.crossingRule = blockBoolean(kv, "Crossing rule", rs.crossingRule);
 	rs.parallelRule = blockBoolean(kv, "Parallel rule", rs.parallelRule);
 	rs.turnRelease = blockBoolean(kv, "Turn release", rs.turnRelease);

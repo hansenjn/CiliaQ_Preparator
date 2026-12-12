@@ -26,8 +26,8 @@ import ij.process.ImageProcessor;
  *   kink      - a turn of at least kinkAngle between the direction over w before a point and over w after it, both
  *               arms at least 2 w long, cuts the line; the two pieces are kept apart (filaments do not kink).
  *   branch    - a line of at least 2 w that ends on another line's side (within 1.5 px of it, at least w from that
- *               line's ends) is kept apart from it. A shorter piece is a spur, e.g. a fork at the tip of a filament,
- *               not the stem of a T: it is left to the short-piece rule.
+ *               line's ends) is kept apart from it. A shorter piece is a spur, not the stem of a T: it is left to
+ *               the short-piece rule (a separate piece) or, at a filament's end, to the fork trim (RidgeZ).
  *   crossing  - two lines that the overlap resolution traced through the same crossing share points there (within
  *               0.5 px, at least w from both lines' ends): kept apart. Off by default: where Steger traces one
  *               filament twice in a plane, the two traces share points too and would be kept apart (seen on short

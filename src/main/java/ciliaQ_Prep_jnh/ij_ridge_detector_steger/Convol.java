@@ -21,7 +21,9 @@
  */
 package ciliaQ_Prep_jnh.ij_ridge_detector_steger;
 
-import org.apache.commons.lang3.mutable.MutableLong;
+
+//CiliaQ-MOD (modification 23): MutableInt, MutableDouble and MutableLong are this package's own classes (no commons-lang3)
+//import org.apache.commons.lang3.mutable.MutableLong;
 
 // TODO: Auto-generated Javadoc
 /**
