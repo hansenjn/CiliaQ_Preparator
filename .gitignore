@@ -48,3 +48,6 @@ local.properties
 # Maven related
 target/*
 /target/
+
+# ImageJ related
+${imagej.app.directory}
