@@ -402,7 +402,7 @@ public class RidgeSettings implements Cloneable {
 		gd.setInsets(0,30,0); gd.addCheckbox("--> Turn release - keep a folded filament as one (in parallel rule)", inst.turnRelease);
 		
 		gd.setInsets(0,0,0); gd.addChoice("     6 Short pieces (<2*width & adjacent)", SHORT_CHOICES, inst.shortPieces);
-		gd.setInsets(0,5,0); gd.addNumericField("7 Trim forks at filament ends (width; 0 = off; z-stacks only)", inst.trimForks, 1);
+		gd.setInsets(0,5,0); gd.addNumericField("7 Trim forks at filament ends (width; 0 = off; in-focus/3D only)", inst.trimForks, 1);
 		
 		gd.setInsets(0, 0, 0); gd.addMessage("----- Advanced -----", sub);
 		gd.setInsets(0, 0, 0);
