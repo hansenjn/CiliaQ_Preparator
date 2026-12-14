@@ -11,20 +11,13 @@ Download the latest version of the CiliaQ_Preparator plugin file (.jar file) fro
 ## Special Notes
 CiliaQ_Preparator offers the segmentation method **"CANNY 3D"**. This function was implemented based on code from the ImageJ plugin [canny3d-thresholder](https://github.com/sRassmann/canny3d-thresholder) version [v0.1.0](https://github.com/sRassmann/canny3d-thresholder/releases/tag/0.1.0).
 
-From V0.2.1 on, CiliaQ_Preparator offers more segmentation methods:
-- **"RIDGE DETECTION"** for filaments such as cilia, using the Steger line detector: one label per filament, so filaments that touch can be told apart.
-- **"SPOT DETECTION"** for punctate structures such as basal bodies.
-- **"EXPANSION from seeds"** for touching objects (seeds from ridges, spots or bright cores), as a label image.
-- The local threshold **"PHANSALKAR"** and the thresholds **"FRACTION of intensity range"** and **"LOCAL FRACTION of intensity range"**.
-
-CiliaQ reads the label images from V0.2.2 on. The settings dialog of each of these methods has a Help button that opens its page in the CiliaQ wiki.
-
-To make ridge detection fully reproducible (identical results on identical input across repeated runs and restarts),
-CiliaQ_Preparator includes a modified copy of the Steger line detector from the ImageJ plugin
-[Ridge Detection](https://github.com/thorstenwagner/ij-ridgedetection) (by Thorsten Wagner and
-Mark Hiner; original C code by Carsten Steger; detect-lines code by R. Balasubramanian),
-located in `.../ciliaQ_Prep_jnh/ij_ridge_detector_steger/`. That code is licensed under the GNU
-General Public License version 2.0 or (at your option) any later version, and is therefore compatible with and
+From V0.2.1 on, CiliaQ_Preparator offers the segmentation method **"RIDGE DETECTION"** for filaments such as cilia, 
+based on the Steger line detector. To make ridge detection fully reproducible (identical results on identical input
+across repeated runs and restarts), CiliaQ_Preparator includes a modified copy of the Steger line detector from the
+ImageJ plugin [Ridge Detection](https://github.com/thorstenwagner/ij-ridgedetection) (by Thorsten Wagner and
+Mark Hiner; original C code by Carsten Steger; detect-lines code by R. Balasubramanian), located in 
+`.../ciliaQ_Prep_jnh/ij_ridge_detector_steger/`. That code is licensed under the GNU General Public License version 
+2.0 or (at your option) any later version, and is therefore compatible with and 
 here distributed under the GNU General Public License version 3.0 of CiliaQ_Preparator. The original copyright
 and license headers are preserved in each file. The modifications make the output deterministic (reproducible)
 and fix bugs of the original code, some of which change the detected lines; a full list of changes, the original source,
